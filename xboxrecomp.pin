@@ -1,0 +1,51 @@
+# The xboxrecomp-fork revision Breakdown was last gated against (warn-only).
+#
+# Breakdown builds straight from ../xboxrecomp-fork: regenerate.py runs its
+# lifter, CMake compiles its runtime (working tree included), and
+# launcher-win/make_release.sh ships its HEAD. Nothing else pins it, so a
+# change made for another title (Burnout) reaches Breakdown silently.
+# regenerate.py, every CMake build and make_release.sh compare the fork with
+# the line below and WARN if it moved or has uncommitted changes. They never
+# fail the build. On a player's machine the toolkit is a plain copy with no
+# git, and the check stays silent.
+#
+# Update this line only after the Breakdown gate passes on the new revision
+# (skill xboxrecomp-engine-lessons, section 8), and record it in HeroLab.
+# 2026-10-07: 18a20e2 = the fork Breakdown 0.2.2 was released from.
+# 2026-10-07: c6cad72 (movnt* lifting): Breakdown lift byte-identical, HeroLab 150ed3e0.
+# 2026-10-08: 4b362fc (0cc57b6 2D screen-space mapping + 0x06/0x19 texture decode): operator played the
+#             branch build, "looks fine"; 0 format warnings, 0 ICALL/FATAL, XA2 48 kHz.
+# 2026-10-08: 2aa8c96 (fixed-function vertex pipeline): async-PFIFO gate, hon_under reached,
+#             0 fixed-function draws in Breakdown (inert), 0 ICALL/FATAL. HeroLab 46839d53.
+# 2026-10-11: 19a645b (logical-op flag snapshot): async-PFIFO scripted new-game gate, hon_under reached,
+#             0 FATAL/ICALL, XA2 48 kHz; operator played Breakdown, works; Burnout traffic cars
+#             visible. HeroLab 8de4a181.
+# 2026-10-13: f52f6c3 (burnout/async-perf + burnout/res-scale merged; XBOXRECOMP_GUEST_KEVENTS off
+#             here): async-PFIFO new-game gate, 7 runs on the branch/merge, 5 reached hon_under and
+#             rendered to the end, 0 FATAL/ICALL/unrecognised, XA2 48 kHz. The other 2 stopped before
+#             the title screen after r_BD00_USA.asb, as 1 of 3 baseline (19a645b) runs did: an existing
+#             intermittent stall, not a regression. Logs research/gate-2026-10-13. HeroLab Burnout 7b9e050b.
+# 2026-10-14: d2a9934 (fpo_leaf/SEH frame pointer + fxam, for Burnout) NOT ADOPTED: new-game gate 8 runs,
+#             4 reached hon_under clean (0 FATAL/CRASH, XA2 48 kHz), 4 hit the known pre-title stall (3 after
+#             r_BD00_USA.ast, 1 after .asb) vs 3 of 10 before. Operator: merge for Burnout, keep Breakdown on
+#             f52f6c3 until the stall (HeroLab 4867ac1e) is understood. Logs research/gate-2026-10-14.
+# 2026-11-08: 6f5a685 (breakdown/vsh-cache: paired MAC+ILU read order (pink hair by fire), VSH cache,
+#             mip chains, Mods page, NO_PAD, shld/shrd fix; includes d2a9934). Gated with launcher
+#             breakdown/mods-menu c9085f2: lift 12,811 functions, 0 failed; async-PFIFO new-game 2/2 reached
+#             hon_under, 0 FATAL/bugcheck/ICALL, XA2 48 kHz, no pre-title stall in these 2 (stall 4867ac1e
+#             still open). Burnout d2a9934 vs 6f5a685 equivalent (3300 frames, ~8.2-8.4k draws, 0 ICALL/FATAL).
+#             Operator played the fix on GAME 09 and approved. Logs gate-1107 on the laptop. HeroLab 13b209d9.
+# 2026-12-02: 880c21f (breakdown/layouts-god b3f9b84: Button Layout and God Mode rows; e183dbd: Brightness
+#             mod takes -90..+100; 880c21f: the base view is only taken where the contiguous window, its
+#             write-combined alias and the NV2A/MCPX apertures are free). With game release/0.3.0 d1be3da:
+#             gate-1202 (e183dbd) lift 12,811, 0 failed; 3/3 new-game runs to hon_under, 0 FATAL/bugcheck/
+#             ICALL, XA2 48 kHz, launcher brightness -72 unclamped. gate-1203 (880c21f) new-game to hon_under,
+#             0 FATAL; Burnout 60 s clean; both keep base 0x2000000. Launcher under Wine 11.20 had faulted at
+#             the first movie (alias at 0x100000000 taken); now picks 0x20000000, alias verified, 0 FATAL.
+#             Logs gate-1202/gate-1203 and release-030/wintest on the laptop. HeroLab dd64b930.
+# 2026-12-02: cf25cbf (breakdown/guest-cs: guest critical sections are real locks. They were no-ops,
+#             and Breakdown froze on Windows with four threads looping in an XDK list at 0x004442E8
+#             whose node pointed to itself). With game release/0.3.0 a5081b5: gate-1204 bd-1 185 s and
+#             bd-2 420 s to hon_under, 0 FATAL, 0 lock warnings, 0 unowned leaves, 17 contended of 1.37M
+#             enters (longest 0.17 ms); Burnout 60 s clean. HeroLab dd64b930.
+cf25cbf118cdba43705d017dc3b30ff0ed90fdbe

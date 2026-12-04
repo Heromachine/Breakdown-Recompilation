@@ -46,6 +46,16 @@ set(XBOXRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../xboxrecomp-fork" CACHE PATH
 # and provides the 'xboxrecomp' umbrella target to link against.
 add_subdirectory(${XBOXRECOMP_DIR} ${CMAKE_BINARY_DIR}/xboxrecomp)
 
+# Warn (never fail) on every build if the toolkit is not the revision Breakdown
+# was last gated against: see xboxrecomp.pin. It is a separate target that runs
+# each time, because the runtime it checks is compiled from the toolkit's
+# working tree.
+add_custom_target(xboxrecomp_pin_check ALL
+    COMMAND ${CMAKE_COMMAND} -DPIN=${CMAKE_CURRENT_SOURCE_DIR}/xboxrecomp.pin
+            -DTOOLKIT=${XBOXRECOMP_DIR}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_xboxrecomp_pin.cmake
+    VERBATIM)
+
 # ── Recompiled game executable ──────────────────────────────────
 
 # Collect generated recompiled code.

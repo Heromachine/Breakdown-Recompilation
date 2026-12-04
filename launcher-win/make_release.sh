@@ -17,7 +17,7 @@
 # No game data: the player's disc is the only input, on their own machine.
 #
 #   OUT         default /mnt/dev/Breakdown-Windows
-#   VERSION     default 0.2.2
+#   VERSION     default 0.3.0
 #   XBOXRECOMP  default /mnt/dev/xboxrecomp-fork
 #   ZIG         zig for building the launcher here (default zig on PATH)
 #   CACHE       downloads from fetch_toolchain.sh
@@ -25,9 +25,19 @@ set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT=$(dirname "$HERE")
 OUT=${OUT:-/mnt/dev/Breakdown-Windows}
-VERSION=${VERSION:-0.2.2}
+VERSION=${VERSION:-0.3.0}
 XBOXRECOMP=${XBOXRECOMP:-/mnt/dev/xboxrecomp-fork}
 CACHE=${CACHE:-$HOME/.cache/breakdown-win-toolchain}
+
+# The release ships the toolkit's HEAD (git archive below). Warn, loudly but
+# without stopping, if that is not the revision Breakdown was last gated
+# against (see xboxrecomp.pin).
+PIN=$(grep -v '^#' "$PROJECT/xboxrecomp.pin" | grep -m1 .)
+GOT=$(git -C "$XBOXRECOMP" rev-parse HEAD)
+if [ "$GOT" != "$PIN" ]; then
+    echo "WARNING: this release ships xboxrecomp $GOT, but Breakdown was last gated" >&2
+    echo "         against $PIN (xboxrecomp.pin). Run the gate first." >&2
+fi
 
 "$HERE/fetch_toolchain.sh"
 OUT="$HERE/out" "$HERE/build.sh"

@@ -49,7 +49,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
-static const char *kVersion = "0.2.2";
+static const char *kVersion = "0.3.0";
 static const int kGameApi = 1;   // must match BREAKDOWN_GAME_API in src/main.c
 
 // ── Small helpers ───────────────────────────────────────────────
@@ -243,6 +243,105 @@ static void ApplyOptions()
     _wputenv_s(L"XBOXRECOMP_SAVE_DIR", g_saveDir.c_str());   // empty clears it
     Log("options: brightness %d (runtime %d), saves %s", g_brightness, RuntimeBrightness(g_brightness),
         Utf8(SaveDir()).c_str());
+}
+
+// ── Mods ────────────────────────────────────────────────────────
+
+// The game's own Mods page (pause, then Options, then Mods) keeps its
+// settings in mods.ini in the saved games folder, one KEY=value line each,
+// and the runtime reads that file once, as the game starts. The launcher's
+// Mods page shows the display rows of it and edits the same lines, leaving
+// the rest of the file alone, so the two pages always agree. A missing line
+// means the default, which is the runtime's own (its environment switches
+// unset).
+enum { ModResolution, ModWidescreen, ModFov, ModMipmaps, ModAniso, ModCount };
+struct ModSetting {
+    const char *key;
+    int def, min, max, value;
+};
+static ModSetting g_mods[ModCount] = {
+    { "RESOLUTION", 1, 1, 4 }, { "WIDESCREEN", 0, 0, 1 }, { "FOV", 65, 65, 100 },
+    { "MIPMAPS", 0, 0, 1 },    { "ANISO", 1, 1, 16 },
+};
+
+static std::wstring ModsPath() { return Join(SaveDir(), L"mods.ini"); }
+
+// As the runtime clamps: into range, and the filter down to a power of two.
+static int ClampMod(int i, int v)
+{
+    const ModSetting &m = g_mods[i];
+    v = v < m.min ? m.min : v > m.max ? m.max : v;
+    if (i == ModAniso) {
+        int p = 1;
+        while (p * 2 <= v) p *= 2;
+        v = p;
+    }
+    return v;
+}
+
+// RuntimeBrightness backwards: the slider position for a runtime value.
+static int SliderBrightness(int runtime)
+{
+    runtime = runtime < -90 ? -90 : runtime > 100 ? 100 : runtime;   // the runtime's range
+    double exponent = 1.0 / (1.0 + runtime / 100.0);
+    double slider = -50.0 * log2(exponent * (1.0 - 0.43));
+    return (int)lround(fmin(50.0, fmax(-50.0, slider)));
+}
+
+static void LoadMods()
+{
+    auto kv = ReadKeyValues(ModsPath());
+    for (int i = 0; i < ModCount; i++) {
+        auto it = kv.find(Wide(g_mods[i].key));
+        bool set = it != kv.end() && !it->second.empty();
+        g_mods[i].value = ClampMod(i, set ? _wtoi(it->second.c_str()) : g_mods[i].def);
+    }
+    // Brightness is in Options here and on the game's Mods page there, and
+    // it is one setting: whichever page changed it last wins. The game's page
+    // writes its value into mods.ini, where it outranks XBOXRECOMP_BRIGHTNESS.
+    auto b = kv.find(L"BRIGHTNESS");
+    if (b != kv.end() && !b->second.empty()) {
+        int runtime = _wtoi(b->second.c_str());
+        if (RuntimeBrightness(g_brightness) != runtime) g_brightness = SliderBrightness(runtime);
+    }
+}
+
+// Sets KEY=value lines in mods.ini where they are, adds the missing ones at
+// the end, and keeps every other line as it was.
+static void WriteMods(const std::vector<std::pair<const char *, int>> &values)
+{
+    std::wstring path = ModsPath();
+    std::string text = Utf8(ReadSmallFile(path)), out;
+    std::vector<bool> done(values.size());
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        std::string line = text.substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
+        pos = nl == std::string::npos ? text.size() : nl + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty()) continue;
+        for (size_t i = 0; i < values.size(); i++) {
+            std::string key = std::string(values[i].first) + "=";
+            if (line.compare(0, key.size(), key) == 0) {
+                line = key + std::to_string(values[i].second);
+                done[i] = true;
+            }
+        }
+        out += line + "\r\n";
+    }
+    for (size_t i = 0; i < values.size(); i++)
+        if (!done[i]) out += std::string(values[i].first) + "=" + std::to_string(values[i].second) + "\r\n";
+    CreateDirectoryW(SaveDir().c_str(), nullptr);   // the default exists only after a first game
+    FILE *f = _wfopen(path.c_str(), L"wb");
+    if (!f) { Log("cannot write %s", Utf8(path).c_str()); return; }
+    fwrite(out.data(), 1, out.size(), f);
+    fclose(f);
+}
+
+static void SetMod(int i, int v)
+{
+    g_mods[i].value = ClampMod(i, v);
+    WriteMods({ { g_mods[i].key, g_mods[i].value } });
 }
 
 static std::wstring BundleVersion()
@@ -852,7 +951,7 @@ static void DrawBuild()
     }
 }
 
-enum class SplashPage { Main, Options, About };
+enum class SplashPage { Main, Options, Mods, About };
 static SplashPage g_page = SplashPage::Main;
 
 static void ChooseSaveFolder(HWND owner)
@@ -869,6 +968,7 @@ static void ChooseSaveFolder(HWND owner)
     wchar_t path[MAX_PATH * 4];
     if (SHGetPathFromIDListW(id, path)) {
         g_saveDir = FullPath(path);
+        LoadMods();   // the folder's own mods.ini, if it has one
         SaveSettings();
         Log("save folder chosen: %s", Utf8(g_saveDir).c_str());
     }
@@ -903,8 +1003,10 @@ static void DrawOptions(HWND hwnd)
     ImGui::TextColored(Text, "Brightness");
     ImGui::SetCursorPosX(x);
     ImGui::SetNextItemWidth(w);
-    if (ImGui::SliderInt("##brightness", &g_brightness, -50, 50, g_brightness == 0 ? "Original" : "%+d"))
+    if (ImGui::SliderInt("##brightness", &g_brightness, -50, 50, g_brightness == 0 ? "Original" : "%+d")) {
         SaveSettings();
+        WriteMods({ { "BRIGHTNESS", RuntimeBrightness(g_brightness) } });   // see LoadMods
+    }
     ImGui::SetCursorPosX(x);
     ImGui::PushTextWrapPos(x + w);
     ImGui::TextColored(Dim, "Original, in the middle, matches the original game. Move left for a "
@@ -935,13 +1037,95 @@ static void DrawOptions(HWND hwnd)
     if (ImGui::Button("Open folder")) OpenFolder(SaveDir());
     if (!g_saveDir.empty()) {
         ImGui::SameLine();
-        if (ImGui::Button("Use default")) { g_saveDir.clear(); SaveSettings(); }
+        if (ImGui::Button("Use default")) { g_saveDir.clear(); LoadMods(); SaveSettings(); }
     }
     ImGui::SetCursorPosX(x);
     ImGui::PushTextWrapPos(x + w);
     ImGui::TextColored(Dim, "Saves already made are not moved. To keep them, copy the contents of the "
                             "old folder into the new one.");
     ImGui::PopTextWrapPos();
+
+    BackButton();
+}
+
+// The display rows of the game's Mods page; see LoadMods. One line each: the
+// name, its control on the right, and what it does underneath.
+static void DrawMods()
+{
+    using namespace Theme;
+    float w = fminf(640.f * Scale, ImGui::GetWindowWidth() - 80.f * Scale);
+    float x = (ImGui::GetWindowWidth() - w) * 0.5f, cx = x + w * 0.42f, cw = w * 0.58f;
+    auto name = [&](const char *text) {
+        ImGui::SetCursorPosX(x);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(Text, "%s", text);
+        ImGui::SameLine(cx);
+        ImGui::SetNextItemWidth(cw);
+    };
+    auto about = [&](const char *text) {
+        ImGui::SetCursorPosX(x);
+        ImGui::PushFont(Small);
+        ImGui::TextColored(Dim, "%s", text);
+        ImGui::PopFont();
+        Gap(6);
+    };
+    auto toggle = [&](const char *id, int i) {
+        bool on = g_mods[i].value != 0;
+        char label[32];
+        snprintf(label, sizeof label, "%s###%s", on ? "On" : "Off", id);
+        if (ImGui::Checkbox(label, &on)) SetMod(i, on ? 1 : 0);
+    };
+
+    CentredText("Mods", Impact);
+    CentredText("The display settings from the game's own Mods page (pause the game, then Options, "
+                "then Mods), where the rest are. They apply when you press Play.", Dim, Small);
+    Gap(14);
+
+    int res = g_mods[ModResolution].value;
+    char resText[48];
+    int rh = 480 * res, rw = g_mods[ModWidescreen].value ? rh * 16 / 9 : 640 * res;
+    snprintf(resText, sizeof resText, "%dx  (%d x %d)", res, rw, rh);
+    name("Resolution");
+    if (ImGui::SliderInt("##res", &res, 1, 4, resText)) SetMod(ModResolution, res);
+    about("The size the game is drawn at. Higher is sharper and needs a faster graphics card.");
+
+    name("Widescreen");
+    toggle("wide", ModWidescreen);
+    about("A 16:9 picture in gameplay. Movies and menus stay 4:3.");
+
+    // Steps of 5, as on the game's page.
+    int fov = (g_mods[ModFov].value - 65) / 5;
+    char fovText[32];
+    if (fov == 0) snprintf(fovText, sizeof fovText, "65 degrees (original)");
+    else snprintf(fovText, sizeof fovText, "%d degrees", 65 + fov * 5);
+    name("Field of view");
+    if (ImGui::SliderInt("##fov", &fov, 0, 7, fovText)) SetMod(ModFov, 65 + fov * 5);
+    about("How wide the view is.");
+
+    name("Generated mipmaps");
+    toggle("mips", ModMipmaps);
+    about("Smooths textures that still shimmer.");
+
+    // Off, 2x, 4x, 8x, 16x: one step per doubling.
+    int aniso = 0;
+    while ((2 << aniso) <= g_mods[ModAniso].value) aniso++;
+    char anisoText[16];
+    if (aniso == 0) snprintf(anisoText, sizeof anisoText, "Off");
+    else snprintf(anisoText, sizeof anisoText, "%dx", 1 << aniso);
+    name("Anisotropic filter");
+    if (ImGui::SliderInt("##aniso", &aniso, 0, 4, anisoText)) SetMod(ModAniso, 1 << aniso);
+    about("Keeps textures sharp at steep angles.");
+
+    Gap(4);
+    ImGui::SetCursorPosX(x);
+    if (ImGui::Button("Set to defaults")) {
+        std::vector<std::pair<const char *, int>> all;
+        for (ModSetting &m : g_mods) {
+            m.value = m.def;
+            all.push_back({ m.key, m.def });
+        }
+        WriteMods(all);
+    }
 
     BackButton();
 }
@@ -1029,6 +1213,7 @@ static void DrawSplash(HWND hwnd)
                                                   vp->WorkPos.y + vp->WorkSize.y), Col(Bg, 0.90f));
             ImGui::SetCursorPosY(40.f * Scale);
             if (g_page == SplashPage::Options) DrawOptions(hwnd);
+            else if (g_page == SplashPage::Mods) DrawMods();
             else DrawAbout();
             // B on the pad, or Escape, goes back -- unless a slider or text
             // field is being edited, where the same key means "stop editing".
@@ -1049,8 +1234,13 @@ static void DrawSplash(HWND hwnd)
         Logo(Impact);
         Gap(30);
 
-        // Sized and spaced as in the PS1 recomp launchers.
-        const float bw = 320.f, bh = 58.f;
+        // Sized and spaced as in the PS1 recomp launchers, but shorter when
+        // five of them would run into the lines at the bottom (a small
+        // screen, whose window is less than 720 high).
+        const float bw = 320.f, gap = 8.f;
+        float bh = 58.f, spacing = ImGui::GetStyle().ItemSpacing.y;
+        float room = (h - 80.f * Scale) - ImGui::GetCursorPosY() - 4.f * (gap * Scale + 2.f * spacing);
+        if (room < 5.f * bh * Scale) bh = fmaxf(36.f, room / (5.f * Scale));
         ImGui::PushFont(Ui);
         if (g_gameRun) {
             if (CentredButton("Play Game", bw, bh)) g_playRequested = true;
@@ -1070,11 +1260,16 @@ static void DrawSplash(HWND hwnd)
         // Something is selected on arrival, so a pad user need not press a
         // direction first to find out the menu is there.
         if (g_focusPlay) { ImGui::SetItemDefaultFocus(); ImGui::SetKeyboardFocusHere(-1); g_focusPlay = false; }
-        Gap(8);
+        Gap(gap);
         if (CentredButton("Options", bw, bh)) g_page = SplashPage::Options;
-        Gap(8);
+        Gap(gap);
+        if (CentredButton("Mods", bw, bh)) {
+            LoadMods();
+            g_page = SplashPage::Mods;
+        }
+        Gap(gap);
         if (CentredButton("About", bw, bh)) g_page = SplashPage::About;
-        Gap(8);
+        Gap(gap);
         if (CentredButton("Exit", bw, bh)) PostQuitMessage(0);
         ImGui::PopFont();
 
@@ -1141,7 +1336,10 @@ static bool CreateDevice(HWND hwnd)
 // The game's swap chain is a fixed 640x480 that DXGI stretches over its
 // window, so drawing into the frame itself would squash the picture on any
 // screen that is not 4:3; the bars come from the frame showing round it.
+// The Widescreen mod makes the game's swap chain 16:9 instead, and the view
+// takes that shape from Play on; the menu before it is always 4:3.
 static WINDOWPLACEMENT g_windowed = { sizeof(WINDOWPLACEMENT) };
+static bool g_wideView;
 
 static void LayoutView()
 {
@@ -1149,9 +1347,32 @@ static void LayoutView()
     GetClientRect(g_frame, &c);
     int fw = c.right, fh = c.bottom;
     if (!g_view || fw <= 0 || fh <= 0) return;
-    int w = fw, h = fw * 3 / 4;
-    if (h > fh) { h = fh; w = fh * 4 / 3; }
+    int across = g_wideView ? 16 : 4, down = g_wideView ? 9 : 3;
+    int w = fw, h = fw * down / across;
+    if (h > fh) { h = fh; w = fh * across / down; }
     SetWindowPos(g_view, nullptr, (fw - w) / 2, (fh - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+// Widescreen at Play: widen a window that is neither full screen nor
+// maximised to 16:9 at the same height, so the picture has no bars. It grows
+// about its centre and stays on its monitor's work area.
+static void FitWindowToGame()
+{
+    if (!g_wideView || g_fullscreen || IsZoomed(g_frame)) return;
+    RECT wr, cr;
+    GetWindowRect(g_frame, &wr);
+    GetClientRect(g_frame, &cr);
+    int edgeW = (wr.right - wr.left) - cr.right, edgeH = (wr.bottom - wr.top) - cr.bottom;
+    MONITORINFO mi = { sizeof mi };
+    GetMonitorInfoW(MonitorFromWindow(g_frame, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT &work = mi.rcWork;
+    int ch = cr.bottom, cw = ch * 16 / 9, most = (work.right - work.left) - edgeW;
+    if (cw > most) { cw = most; ch = cw * 9 / 16; }
+    int w = cw + edgeW, h = ch + edgeH;
+    int left = wr.left - (w - (wr.right - wr.left)) / 2;
+    if (left + w > work.right) left = work.right - w;
+    if (left < work.left) left = work.left;
+    SetWindowPos(g_frame, nullptr, left, wr.top, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 // Borderless full screen on whichever monitor the window is on: no display
@@ -1305,6 +1526,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     Log("Breakdown launcher %s; tools %s; data %s", kVersion, Utf8(g_paths.tools).c_str(),
         Utf8(g_paths.data).c_str());
     LoadSettings();
+    LoadMods();
 
     // Order matters: prepare the game, if it is built, before any Direct3D.
     bool haveIso = !g_isoPath.empty() && ValidateIso(g_isoPath).empty();
@@ -1441,6 +1663,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             g_playRequested = false;
             ApplyOptions();
             ReleaseMenu();
+            // Before the game's swap chain exists: it takes the view's size.
+            g_wideView = g_mods[ModWidescreen].value != 0;
+            Log("mods: resolution %d, widescreen %d, fov %d, mipmaps %d, aniso %d",
+                g_mods[ModResolution].value, g_mods[ModWidescreen].value, g_mods[ModFov].value,
+                g_mods[ModMipmaps].value, g_mods[ModAniso].value);
+            FitWindowToGame();
+            LayoutView();
             g_gameLive = true;
             HANDLE t = CreateThread(nullptr, 16u << 20, GameThread, hwnd, STACK_SIZE_PARAM_IS_A_RESERVATION,
                                     nullptr);

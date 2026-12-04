@@ -474,6 +474,18 @@ PROJECT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # (mov eax, table; jmp handler) and atexit destructors 0x001BD7D0/7E0/7F0/800
 # (mov ecx, object; jmp dtor). Four more hits point into int3 padding (data,
 # not code) and are left out.
+# 0x0009FC60 (2026-11-07): reached only by the tail jump that ends
+# sub_000739A0, so the sweep never made a function of it and the lift had a
+# do-nothing "not detected" stub. It sets the count of the 4-entry table at
+# character+0x5B5C. Without it a new character kept whatever bytes were in
+# that memory ("Vi" = 26966 for the s03e01 roof respawn), and the first
+# update's sub_0009FD00 zeroed 26966 shorts from there: the rest of that
+# character (hair slot +0x7942 = 0, so it drew Alex's hair record and her
+# hair vanished) and the next one. HeroLab task ce2beaa7.
+# 0x0017FFF0 (2026-11-07): the same shape, the tail jump that ends
+# sub_00012A00 (push edi; mov edi,[esp+8]...). The other four
+# "not detected" stubs are .rdata (0x0020BBB6/C6), a bogus target
+# (0xF01B2AEC) and a mid-function call target in XMV (0x001E32EA).
 SEEDS = [
     0x0018C880, 0x001D1F04, 0x001D1E4F, 0x001D1E9D, 0x001D1F9C, 0x001D1F51,
     0x001D3A11, 0x001D1379, 0x001AF8E5, 0x001AF8ED, 0x001D5E00, 0x001D62DF,
@@ -492,6 +504,7 @@ SEEDS = [
     0x001BD55B, 0x001BD7D0, 0x001BD7E0, 0x001BD7F0, 0x001BD800, 0x000D7894,
     0x000D7DF0, 0x000F6A60, 0x000F6F20, 0x00100373, 0x001B0B0E, 0x001B32EE,
     0x001B3C54, 0x001B5F9F, 0x001BD439, 0x001BD4A2, 0x0016FC60, 0x001674B0,
+    0x0009FC60, 0x0017FFF0,
 ]
 
 
@@ -513,6 +526,35 @@ def step(title, cmd, toolkit):
     subprocess.run(cmd, cwd=toolkit, check=True)
 
 
+def warn_if_toolkit_moved(toolkit):
+    """Warn (never fail) if the toolkit is not the revision in xboxrecomp.pin.
+
+    The lift uses the toolkit's working tree, so uncommitted changes count too.
+    This stays silent when there is no git or no git metadata, as in the plain
+    toolkit copy a player's machine builds from."""
+    pin = os.path.join(PROJECT, "xboxrecomp.pin")
+    if not os.path.exists(os.path.join(toolkit, ".git")) or not os.path.isfile(pin):
+        return
+    with open(pin) as f:
+        want = next((l.strip() for l in f if l.strip() and not l.startswith("#")), "")
+    try:
+        got = subprocess.run(["git", "-C", toolkit, "rev-parse", "HEAD"], check=True,
+                             capture_output=True, text=True).stdout.strip()
+        dirty = subprocess.run(["git", "-C", toolkit, "status", "--porcelain",
+                                "--untracked-files=no"], check=True,
+                               capture_output=True, text=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return
+    if got != want:
+        print(f"WARNING: xboxrecomp-fork moved since Breakdown was last gated\n"
+              f"  pinned  {want}\n  current {got}\n"
+              f"  Run the Breakdown gate before trusting this lift, then update "
+              f"xboxrecomp.pin.", flush=True)
+    if dirty:
+        print("WARNING: xboxrecomp-fork has uncommitted changes, and this lift uses them:\n"
+              + dirty, flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--xbe", default=os.path.join(PROJECT, "game_files", "default.xbe"))
@@ -525,6 +567,7 @@ def main():
         sys.exit(f"missing {xbe} -- supply your own disc image")
     if not os.path.isdir(os.path.join(toolkit, "tools")):
         sys.exit(f"missing the xboxrecomp toolkit at {toolkit}")
+    warn_if_toolkit_moved(toolkit)
 
     def mod(module, *rest):
         return module_cmd(toolkit, module, *rest)
