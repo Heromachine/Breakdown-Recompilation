@@ -52,6 +52,7 @@
 #include "recomp_icall_feedback.h"
 #endif
 #include "d3d8_mods.h"
+#include "mouse_keyboard.h"
 
 /*
  * If xboxrecomp.h is not an umbrella header in your setup, include
@@ -628,6 +629,12 @@ static DWORD WINAPI av_marker_thread(LPVOID unused)
 
 static LRESULT CALLBACK present_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
+    LRESULT mk_result;
+
+    /* Raw mouse input, taking and giving back the mouse (mouse_keyboard.c). */
+    if (mk_window_message(h, msg, wp, lp, &mk_result))
+        return mk_result;
+
     /* Close the window, end the process. The title owns process lifetime and
      * there is no teardown path a window close could safely run -- guest
      * threads are mid-frame on simulated stacks and nothing can unwind them --

@@ -49,7 +49,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
-static const char *kVersion = "0.3.0";
+static const char *kVersion = "0.3.1";
 static const int kGameApi = 1;   // must match BREAKDOWN_GAME_API in src/main.c
 
 // ── Small helpers ───────────────────────────────────────────────
@@ -247,21 +247,31 @@ static void ApplyOptions()
 
 // ── Mods ────────────────────────────────────────────────────────
 
-// The game's own Mods page (pause, then Options, then Mods) keeps its
-// settings in mods.ini in the saved games folder, one KEY=value line each,
-// and the runtime reads that file once, as the game starts. The launcher's
-// Mods page shows the display rows of it and edits the same lines, leaving
-// the rest of the file alone, so the two pages always agree. A missing line
-// means the default, which is the runtime's own (its environment switches
-// unset).
-enum { ModResolution, ModWidescreen, ModFov, ModMipmaps, ModAniso, ModCount };
+// The game's own Mods page (Options, then Mods, on the title screen or in the
+// pause menu) keeps its settings in mods.ini in the saved games folder, one
+// KEY=value line each, and the runtime reads that file once, as the game
+// starts. The launcher's Mods page shows every row of it but Brightness,
+// which is under Options here, and edits the same lines, leaving the rest of
+// the file alone, so the two pages always agree. A missing line means the
+// default, which is the runtime's own (its environment switches unset).
+// Ranges and steps are the game page's (d3d8_mods.c in the engine).
+enum {
+    ModResolution, ModWidescreen, ModFov, ModShadows, ModMipmaps, ModAniso,
+    ModBloom, ModFogIntensity, ModFogDistance, ModFogBrightness,
+    ModFastPickups, ModButtonLayout, ModGodMode, ModMouseKeyboard, ModMouseSensitivity, ModInvertMouse,
+    ModCount
+};
 struct ModSetting {
     const char *key;
     int def, min, max, value;
 };
 static ModSetting g_mods[ModCount] = {
-    { "RESOLUTION", 1, 1, 4 }, { "WIDESCREEN", 0, 0, 1 }, { "FOV", 65, 65, 100 },
-    { "MIPMAPS", 0, 0, 1 },    { "ANISO", 1, 1, 16 },
+    { "RESOLUTION", 1, 1, 4 },          { "WIDESCREEN", 0, 0, 1 },        { "FOV", 65, 65, 100 },
+    { "SHADOW_QUALITY", 0, 0, 2 },      { "MIPMAPS", 0, 0, 1 },           { "ANISO", 1, 1, 16 },
+    { "BLOOM_STRENGTH", 100, 0, 200 },  { "FOG_INTENSITY", 100, 0, 100 }, { "FOG_DISTANCE", 100, 50, 300 },
+    { "FOG_BRIGHTNESS", 0, 0, 100 },
+    { "FAST_PICKUPS", 100, 100, 400 },  { "BUTTON_LAYOUT", 0, 0, 6 },     { "GOD_MODE", 0, 0, 1 },
+    { "MOUSE_KEYBOARD", 1, 0, 1 },      { "MOUSE_SENSITIVITY", 10, 1, 20 }, { "INVERT_MOUSE", 0, 0, 1 },
 };
 
 static std::wstring ModsPath() { return Join(SaveDir(), L"mods.ini"); }
@@ -1048,13 +1058,34 @@ static void DrawOptions(HWND hwnd)
     BackButton();
 }
 
-// The display rows of the game's Mods page; see LoadMods. One line each: the
-// name, its control on the right, and what it does underneath.
+// Every row of the game's Mods page; see LoadMods. In the game's three groups,
+// in a panel that scrolls. One line each: the name, its control on the right,
+// and what it does underneath.
+static const char *const kLayoutNames[7] = { "Original", "Tidy", "Shooter", "Brawler 3",
+                                             "Tidy 2", "Shooter 2", "Brawler 2" };
+// From the layout tables in src/recomp_manual.c, in controller buttons.
+static const char *const kLayoutAbout[7] = {
+    "The buttons as the game shipped them.",
+    "B blocks, White is Boost, D-pad down centers the camera. No grenade button.",
+    "A jumps, B blocks, White locks on, Black is Boost, the right stick click centers the "
+    "camera. No crouch or grenade button.",
+    "A jumps, B blocks, Y is Boost, Black punches left, the left stick click crouches (slides "
+    "on the run), the right stick click locks on. No center camera.",
+    "B blocks, D-pad up is Boost, D-pad down centers the camera.",
+    "A jumps, B blocks, White locks on, Black throws a grenade, D-pad up is Boost, D-pad down "
+    "centers the camera.",
+    "B crouches (slides on the run), White blocks, the left stick click is Boost, D-pad up "
+    "throws a grenade, D-pad down centers the camera.",
+};
+static const char *const kShadowNames[3] = { "Low (original)", "Medium", "High" };
+
 static void DrawMods()
 {
     using namespace Theme;
-    float w = fminf(640.f * Scale, ImGui::GetWindowWidth() - 80.f * Scale);
-    float x = (ImGui::GetWindowWidth() - w) * 0.5f, cx = x + w * 0.42f, cw = w * 0.58f;
+    float w = fminf(700.f * Scale, ImGui::GetWindowWidth() - 60.f * Scale);
+    float x0 = (ImGui::GetWindowWidth() - w) * 0.5f;
+    float pad = 14.f * Scale, x = pad, iw = w - 2.f * pad - ImGui::GetStyle().ScrollbarSize;
+    float cx = x + iw * 0.42f, cw = iw * 0.58f;
     auto name = [&](const char *text) {
         ImGui::SetCursorPosX(x);
         ImGui::AlignTextToFramePadding();
@@ -1065,8 +1096,19 @@ static void DrawMods()
     auto about = [&](const char *text) {
         ImGui::SetCursorPosX(x);
         ImGui::PushFont(Small);
+        ImGui::PushTextWrapPos(x + iw);
         ImGui::TextColored(Dim, "%s", text);
+        ImGui::PopTextWrapPos();
         ImGui::PopFont();
+        Gap(6);
+    };
+    auto section = [&](const char *title) {
+        Gap(8);
+        ImGui::SetCursorPosX(x);
+        ImGui::TextColored(Impact, "%s", title);
+        ImGui::SetCursorPosX(x);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddLine(p, ImVec2(p.x + iw, p.y), Col(Border, 0.6f));
         Gap(6);
     };
     auto toggle = [&](const char *id, int i) {
@@ -1075,49 +1117,131 @@ static void DrawMods()
         snprintf(label, sizeof label, "%s###%s", on ? "On" : "Off", id);
         if (ImGui::Checkbox(label, &on)) SetMod(i, on ? 1 : 0);
     };
+    // A slider in the game page's steps; `text` is what it shows ('%' as "%%").
+    auto stepped = [&](const char *id, int i, int step, const char *text) {
+        const ModSetting &m = g_mods[i];
+        int pos = (m.value - m.min) / step;
+        if (ImGui::SliderInt(id, &pos, 0, (m.max - m.min) / step, text)) SetMod(i, m.min + pos * step);
+    };
+    char t[64];
 
     CentredText("Mods", Impact);
-    CentredText("The display settings from the game's own Mods page (pause the game, then Options, "
-                "then Mods), where the rest are. They apply when you press Play.", Dim, Small);
-    Gap(14);
+    CentredText("The same settings as the game's own Mods page (Options, then Mods, on the title screen "
+                "or in the pause menu). Changes here apply when you press Play.", Dim, Small);
+    Gap(8);
 
-    int res = g_mods[ModResolution].value;
-    char resText[48];
-    int rh = 480 * res, rw = g_mods[ModWidescreen].value ? rh * 16 / 9 : 640 * res;
-    snprintf(resText, sizeof resText, "%dx  (%d x %d)", res, rw, rh);
-    name("Resolution");
-    if (ImGui::SliderInt("##res", &res, 1, 4, resText)) SetMod(ModResolution, res);
-    about("The size the game is drawn at. Higher is sharper and needs a faster graphics card.");
+    ImGui::SetCursorPosX(x0);
+    float h = ImGui::GetContentRegionAvail().y - 140.f * Scale;
+    // Flattened, so the pad moves from row to row across the panel's edge
+    // and B still means Back rather than "leave the panel".
+    if (ImGui::BeginChild("##mods", ImVec2(w, h), ImGuiChildFlags_NavFlattened)) {
+        section("Display");
 
-    name("Widescreen");
-    toggle("wide", ModWidescreen);
-    about("A 16:9 picture in gameplay. Movies and menus stay 4:3.");
+        int res = g_mods[ModResolution].value;
+        int rh = 480 * res, rw = g_mods[ModWidescreen].value ? rh * 16 / 9 : 640 * res;
+        snprintf(t, sizeof t, "%dx  (%d x %d)", res, rw, rh);
+        name("Resolution");
+        stepped("##res", ModResolution, 1, t);
+        about("The size the game is drawn at. Higher is sharper and needs a faster graphics card.");
 
-    // Steps of 5, as on the game's page.
-    int fov = (g_mods[ModFov].value - 65) / 5;
-    char fovText[32];
-    if (fov == 0) snprintf(fovText, sizeof fovText, "65 degrees (original)");
-    else snprintf(fovText, sizeof fovText, "%d degrees", 65 + fov * 5);
-    name("Field of view");
-    if (ImGui::SliderInt("##fov", &fov, 0, 7, fovText)) SetMod(ModFov, 65 + fov * 5);
-    about("How wide the view is.");
+        name("Widescreen");
+        toggle("wide", ModWidescreen);
+        about("A 16:9 picture in gameplay. Movies and menus stay 4:3.");
 
-    name("Generated mipmaps");
-    toggle("mips", ModMipmaps);
-    about("Smooths textures that still shimmer.");
+        if (g_mods[ModFov].value == 65) snprintf(t, sizeof t, "65 degrees (original)");
+        else snprintf(t, sizeof t, "%d degrees", g_mods[ModFov].value);
+        name("Field of view");
+        stepped("##fov", ModFov, 5, t);
+        about("How wide the view is.");
 
-    // Off, 2x, 4x, 8x, 16x: one step per doubling.
-    int aniso = 0;
-    while ((2 << aniso) <= g_mods[ModAniso].value) aniso++;
-    char anisoText[16];
-    if (aniso == 0) snprintf(anisoText, sizeof anisoText, "Off");
-    else snprintf(anisoText, sizeof anisoText, "%dx", 1 << aniso);
-    name("Anisotropic filter");
-    if (ImGui::SliderInt("##aniso", &aniso, 0, 4, anisoText)) SetMod(ModAniso, 1 << aniso);
-    about("Keeps textures sharp at steep angles.");
+        name("Shadow quality");
+        stepped("##shadows", ModShadows, 1, kShadowNames[g_mods[ModShadows].value]);
+        about("Sharper shadows cast by people: Medium draws them in twice the detail, High in four "
+              "times, which needs a faster graphics card. Low is the original.");
 
-    Gap(4);
-    ImGui::SetCursorPosX(x);
+        name("Generated mipmaps");
+        toggle("mips", ModMipmaps);
+        about("Smooths textures that still shimmer.");
+
+        // Off, 2x, 4x, 8x, 16x: one step per doubling.
+        int aniso = 0;
+        while ((2 << aniso) <= g_mods[ModAniso].value) aniso++;
+        if (aniso == 0) snprintf(t, sizeof t, "Off");
+        else snprintf(t, sizeof t, "%dx", 1 << aniso);
+        name("Anisotropic filter");
+        if (ImGui::SliderInt("##aniso", &aniso, 0, 4, t)) SetMod(ModAniso, 1 << aniso);
+        about("Keeps textures sharp at steep angles.");
+
+        ImGui::SetCursorPosX(x);
+        ImGui::PushFont(Small);
+        ImGui::TextColored(Dim, "Brightness is under Options.");
+        ImGui::PopFont();
+
+        section("Effects");
+
+        if (g_mods[ModBloom].value == 100) snprintf(t, sizeof t, "100%%%% (original)");
+        else if (g_mods[ModBloom].value == 0) snprintf(t, sizeof t, "Off");
+        else snprintf(t, sizeof t, "%d%%%%", g_mods[ModBloom].value);
+        name("Bloom");
+        stepped("##bloom", ModBloom, 10, t);
+        about("The glow around bright lights, from off to twice the original.");
+
+        if (g_mods[ModFogIntensity].value == 100) snprintf(t, sizeof t, "100%%%% (original)");
+        else if (g_mods[ModFogIntensity].value == 0) snprintf(t, sizeof t, "Off");
+        else snprintf(t, sizeof t, "%d%%%%", g_mods[ModFogIntensity].value);
+        name("Fog intensity");
+        stepped("##fogi", ModFogIntensity, 5, t);
+        about("How much fog can cover a surface.");
+
+        if (g_mods[ModFogDistance].value == 100) snprintf(t, sizeof t, "100%%%% (original)");
+        else snprintf(t, sizeof t, "%d%%%%", g_mods[ModFogDistance].value);
+        name("Fog distance");
+        stepped("##fogd", ModFogDistance, 25, t);
+        about("How far away the fog builds up.");
+
+        if (g_mods[ModFogBrightness].value == 0) snprintf(t, sizeof t, "0%%%% (original)");
+        else snprintf(t, sizeof t, "%d%%%%", g_mods[ModFogBrightness].value);
+        name("Fog brightness");
+        stepped("##fogb", ModFogBrightness, 5, t);
+        about("Lifts the fog's color toward white.");
+
+        section("Gameplay");
+
+        if (g_mods[ModFastPickups].value <= 100) snprintf(t, sizeof t, "Off (original)");
+        else snprintf(t, sizeof t, "%d%%%% speed", g_mods[ModFastPickups].value);
+        name("Fast pickups");
+        stepped("##pickups", ModFastPickups, 25, t);
+        about("Eating, drinking and picking up guns and ammo go up to four times faster. Everything "
+              "speeds up while it happens, enemies too.");
+
+        name("Button layout");
+        stepped("##layout", ModButtonLayout, 1, kLayoutNames[g_mods[ModButtonLayout].value]);
+        about(kLayoutAbout[g_mods[ModButtonLayout].value]);
+
+        name("God mode");
+        toggle("god", ModGodMode);
+        about("Your health goes back up after each hit. A hit big enough to empty the bar in one go "
+              "still kills. Meant for testing.");
+
+        name("Mouse and keyboard");
+        toggle("mk", ModMouseKeyboard);
+        about("Mouse look and keys; click in the game to take the mouse. A controller works at the "
+              "same time.");
+
+        if (g_mods[ModMouseSensitivity].value == 10) snprintf(t, sizeof t, "10 (middle)");
+        else snprintf(t, sizeof t, "%d", g_mods[ModMouseSensitivity].value);
+        name("Mouse sensitivity");
+        stepped("##sens", ModMouseSensitivity, 1, t);
+        about("How far the view turns for a mouse move.");
+
+        name("Invert mouse");
+        toggle("invert", ModInvertMouse);
+        about("Pushing the mouse forward looks down.");
+    }
+    ImGui::EndChild();
+
+    Gap(8);
+    ImGui::SetCursorPosX(x0);
     if (ImGui::Button("Set to defaults")) {
         std::vector<std::pair<const char *, int>> all;
         for (ModSetting &m : g_mods) {
@@ -1126,6 +1250,11 @@ static void DrawMods()
         }
         WriteMods(all);
     }
+    ImGui::SameLine();
+    ImGui::PushFont(Small);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(Dim, "Brightness keeps its setting.");
+    ImGui::PopFont();
 
     BackButton();
 }
@@ -1183,6 +1312,9 @@ static void DrawAbout()
 
         AboutSection("Libraries and tools");
         AboutItem("Dear ImGui", "by Omar Cornut and contributors (MIT) -- this launcher's interface");
+        AboutItem("Liberation fonts", "by Red Hat (SIL Open Font License 1.1) -- the lettering of the game's "
+                                      "Mods page on the title screen");
+        AboutItem("stb_truetype", "by Sean Barrett (public domain) -- draws that lettering");
         AboutItem("Capstone", "disassembly framework (BSD) -- reads the game's code during the build");
         AboutItem("Python", "by the Python Software Foundation (PSF License) -- runs the build");
         AboutItem("Zig", "by the Zig Software Foundation (MIT) -- the C compiler for the build");
@@ -1665,9 +1797,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
             ReleaseMenu();
             // Before the game's swap chain exists: it takes the view's size.
             g_wideView = g_mods[ModWidescreen].value != 0;
-            Log("mods: resolution %d, widescreen %d, fov %d, mipmaps %d, aniso %d",
-                g_mods[ModResolution].value, g_mods[ModWidescreen].value, g_mods[ModFov].value,
-                g_mods[ModMipmaps].value, g_mods[ModAniso].value);
+            {
+                std::string line;
+                for (const ModSetting &m : g_mods)
+                    line += std::string(line.empty() ? "" : " ") + m.key + "=" + std::to_string(m.value);
+                Log("mods: %s", line.c_str());
+            }
             FitWindowToGame();
             LayoutView();
             g_gameLive = true;

@@ -102,6 +102,17 @@ FIXES = [
      "Mods menu fast pickups: time step"),
     (0x000599AB, 1, "{ extern double breakdown_time_scale(void); fp_top() = fp_top() * breakdown_time_scale(); }",
      "Mods menu fast pickups: time step"),
+    # DSOUND's voice-done DPC sub_001D475B(hw index) looks the index up in the
+    # DirectSound object's voice table (+0x88) and stops that voice. An
+    # operator run (2026-12-05, mouse and keyboard test 1, ~16 min in hon_hon)
+    # found the slot empty: the game thread had already released the voice,
+    # and the DPC carried on with voice 0 into sub_001D6B21 (FATAL reading
+    # 0xFFFFFFBE; regs esi=0 ecx=0x488 edi=0xFFFFFFB4). On the one-CPU Xbox
+    # the DPC can't fall between the release and the hardware stop; here the
+    # threads overlap (same family as HeroLab a4e42446). An empty slot means
+    # there is nothing left to stop, so skip it.
+    (0x001D4786, 0, "if (MEM32(ecx + eax * 4 + 0x88) == 0) goto loc_001D47A8;",
+     "DSOUND voice-done DPC: voice already released by the game thread"),
 ]
 
 

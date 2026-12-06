@@ -17,7 +17,7 @@
 # No game data: the player's disc is the only input, on their own machine.
 #
 #   OUT         default /mnt/dev/Breakdown-Windows
-#   VERSION     default 0.3.0
+#   VERSION     default 0.3.1
 #   XBOXRECOMP  default /mnt/dev/xboxrecomp-fork
 #   ZIG         zig for building the launcher here (default zig on PATH)
 #   CACHE       downloads from fetch_toolchain.sh
@@ -25,7 +25,7 @@ set -e
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 PROJECT=$(dirname "$HERE")
 OUT=${OUT:-/mnt/dev/Breakdown-Windows}
-VERSION=${VERSION:-0.3.0}
+VERSION=${VERSION:-0.3.1}
 XBOXRECOMP=${XBOXRECOMP:-/mnt/dev/xboxrecomp-fork}
 CACHE=${CACHE:-$HOME/.cache/breakdown-win-toolchain}
 

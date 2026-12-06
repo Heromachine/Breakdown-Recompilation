@@ -12,7 +12,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>BreakdownLauncher</AssemblyName>
     <RootNamespace>BreakdownLauncher</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.3.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <InvariantGlobalization>true</InvariantGlobalization>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

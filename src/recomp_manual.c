@@ -29,6 +29,7 @@
  * force while the Windows headers are parsed. */
 #include "xinput_xbox.h"
 #include "d3d8_mods.h"
+#include "mouse_keyboard.h"
 /* Needed for the eax/ecx/esi/... -> g_eax/g_ecx/g_esi/... register-alias
  * macros in recomp_types.h, which are gated behind this define (same as
  * every generated recomp_NNNN.c chunk file) -- required for the
@@ -605,6 +606,7 @@ static int g_trace_nseen;
 
 static volatile DWORD g_behaviour_ms;   /* the last time any behaviour script ran */
 static volatile DWORD g_camera_ms;      /* the last time the character camera ran */
+static volatile DWORD g_game_over_ms;   /* the last time the GAME OVER menu's update ran */
 static volatile uint32_t g_player_ctx;  /* the controller last seen in Access_Start */
 
 /* Fast pickups (Mods menu). The player's use of an object is one behaviour state
@@ -1409,6 +1411,35 @@ static const uint16_t k_layouts[6][PAD_INPUTS] = {
 
 #define LAYOUT_GAMEPLAY_GRACE_MS 300
 
+/* ── The GAME OVER menu ──
+ *
+ * After a death the world can keep running behind GAME OVER (RETRY, QUIT
+ * GAME), so behaviour scripts and the character camera still tick and the
+ * checks above would call it play: Space jumped there instead of choosing
+ * (operator, 2026-12-05; the log showed the mouse kept until Retry was
+ * chosen), and a button layout would remap the menu. 0x001139D0 is the
+ * update of the task that runs from the death until Retry or Quit is chosen:
+ * its one constructor, 0x00113E20, puts it at +0x20 with the draw at +0x28,
+ * and it plays the menu's sounds. Found on the laptop by zeroing the player's
+ * health and logging the indirect calls first seen after: it ran 30 times a
+ * second from the death until Retry was chosen, about 5 s of it before the
+ * menu showed, and never before the death or after the choice. It is called
+ * indirectly, so this wrapper stands in front of it the way the Options list
+ * wrapper does, and while it runs it is a menu. */
+#define GAME_OVER_STATE 0x001139D0u
+extern void sub_001139D0(void);
+
+static void game_over_state(void)
+{
+    g_game_over_ms = GetTickCount();
+    sub_001139D0();
+}
+
+static int game_over_up(DWORD now)
+{
+    return now - g_game_over_ms < LAYOUT_GAMEPLAY_GRACE_MS;
+}
+
 /* The crouch button of Brawler 3 (the left click) and Brawler 2 (B) slides
  * instead when it goes down with the left stick well forward, because a slide
  * is both triggers from a run. The choice holds until the button is let go, so
@@ -1441,8 +1472,9 @@ static void apply_button_layout(XBOX_INPUT_STATE *state)
 {
     int layout = d3d8_mods_get(D3D8_MOD_BUTTON_LAYOUT);
     DWORD now = GetTickCount();
-    int behaviour = now - g_behaviour_ms < LAYOUT_GAMEPLAY_GRACE_MS;
-    int camera = now - g_camera_ms < LAYOUT_GAMEPLAY_GRACE_MS;
+    int over = game_over_up(now);
+    int behaviour = !over && now - g_behaviour_ms < LAYOUT_GAMEPLAY_GRACE_MS;
+    int camera = !over && now - g_camera_ms < LAYOUT_GAMEPLAY_GRACE_MS;
     static int crouch_down, slides;
     uint8_t in[PAD_INPUTS], out[PAD_INPUTS] = { 0 };
     uint16_t map[PAD_INPUTS];
@@ -1539,6 +1571,21 @@ static void god_mode(void)
         kept = life;
 }
 
+/* The packet number the game sees changes exactly when what it reads does.
+ * The engine numbers its own reads; the layout, the pickup accept and the
+ * keyboard and mouse change the state after that, so it is numbered again
+ * here, or a key pressed with the pad untouched could read as nothing new. */
+static DWORD bd_packet(int port, const XBOX_INPUT_STATE *state)
+{
+    static XBOX_GAMEPAD last[XBOX_MAX_CONTROLLERS];
+    static DWORD packet[XBOX_MAX_CONTROLLERS];
+    if (packet[port] == 0 || memcmp(&last[port], &state->Gamepad, sizeof(XBOX_GAMEPAD)) != 0) {
+        last[port] = state->Gamepad;
+        packet[port]++;
+    }
+    return packet[port];
+}
+
 /* DWORD XInputGetState(HANDLE, PXINPUT_STATE) -- ret 8 */
 void sub_00205439(void)
 {
@@ -1553,6 +1600,15 @@ void sub_00205439(void)
     } else {
         apply_button_layout(&state);
         fast_pickup_accept(&state);
+        if (port == 0) {
+            /* In control: a behaviour script or the character camera ran just
+             * now, and GAME OVER is not up. */
+            DWORD now = GetTickCount();
+            mk_apply(&state, !game_over_up(now) &&
+                             (now - g_behaviour_ms < LAYOUT_GAMEPLAY_GRACE_MS ||
+                              now - g_camera_ms < LAYOUT_GAMEPLAY_GRACE_MS));
+        }
+        state.dwPacketNumber = bd_packet(port, &state);
         god_mode();
         MEM32(p) = state.dwPacketNumber;
         MEM16(p + 4) = state.Gamepad.wButtons;
@@ -1707,7 +1763,9 @@ static uint32_t mods_options_tick(uint32_t obj)
     int back = (pad & 0x200) || (pad & 0x20);
     static int focused;
 
+    d3d8_mods_set_row_place(NULL);
     d3d8_mods_list_seen();
+    mk_escape_backs();
 
     if (d3d8_mods_page_open()) {
         unsigned buttons = ((dir & 1) ? D3D8_MODS_UP : 0) | ((dir & 2) ? D3D8_MODS_DOWN : 0) |
@@ -1770,6 +1828,124 @@ static void mods_options_state(void)
         return;
     }
     sub_001262C0();
+}
+
+/* ── Mods row in the title screen's Options list ──
+ *
+ * Main menu, OPTIONS: the same four rows as the pause menu's list, but its
+ * own code. 0x0011C140 is its state function (found on the laptop by logging
+ * the indirect calls first seen after opening it: it ran every tick while the
+ * list was up, and 0x0011C330 once per cursor move). It keeps its cursor and
+ * input in globals, not in the list object: the cursor at 0x3EA597 (0-3,
+ * wrapping), buttons at 0x3EA574 (A 0x100 or Start 0x10 chooses, B 0x200 or
+ * Back 0x20 leaves), directions at 0x3EA57C (1 up, 2 down). 0x00115F60 drops
+ * the highlight of row eax, the list object in esi; 0x0011C330 highlights the
+ * cursor's row and returns to the list. Its sounds are bank 0xB3: 0 to move,
+ * 1 to choose, 2 to go back. The rows are right-aligned beside the hexagons, 37 apart from y 142, so the
+ * Mods row takes the fifth place, under SOUND SETTINGS (operator, 2026-12-05:
+ * players looked for Mods under Options on the title screen). */
+extern void sub_0011C140(void);
+extern void sub_00115F60(void);   /* eax = row: drop that row's highlight */
+
+#define TITLE_OPTIONS_STATE   0x0011C140u
+#define TITLE_OPTIONS_REFOCUS 0x0011C330u
+#define TITLE_OPTIONS_PAD     MEM32(0x3EA574)
+#define TITLE_OPTIONS_DIR     MEM8(0x3EA57C)
+#define TITLE_OPTIONS_CURSOR  MEM8(0x3EA597)
+#define TITLE_OPTIONS_LAST_ROW 3
+
+static const D3D8ModsRowPlace k_title_mods_place = {
+    279, 456,             /* under SOUND SETTINGS, ending where GAME OPTIONS and ADJUST
+                           * SCREEN do, the hexagons alternating as theirs */
+    48, 389,              /* the line goes where the title's own does, bottom left */
+    { 40, 376, 600, 420 },
+    { 0, 0, 0, 0 },
+    1,                    /* the title menu's look: serif capitals, a hexagon */
+};
+
+static void title_options_sound(uint32_t tone)
+{
+    PUSH32(esp, tone);
+    PUSH32(esp, 0xB3);
+    PUSH32(esp, TITLE_OPTIONS_STATE);
+    sub_00023FF0();
+    esp = esp + 8;
+}
+
+static uint32_t title_mods_options_tick(uint32_t obj)
+{
+    uint32_t pad = TITLE_OPTIONS_PAD;
+    uint32_t dir = TITLE_OPTIONS_DIR;
+    int accept = (pad & 0x100) || (pad & 0x10);
+    int back = (pad & 0x200) || (pad & 0x20);
+    static int focused;
+
+    d3d8_mods_set_row_place(&k_title_mods_place);
+    d3d8_mods_list_seen();
+    mk_escape_backs();
+
+    if (d3d8_mods_page_open()) {
+        unsigned buttons = ((dir & 1) ? D3D8_MODS_UP : 0) | ((dir & 2) ? D3D8_MODS_DOWN : 0) |
+                           ((dir & 4) ? D3D8_MODS_LEFT : 0) | ((dir & 8) ? D3D8_MODS_RIGHT : 0) |
+                           (accept ? D3D8_MODS_ACCEPT : 0) | (back ? D3D8_MODS_BACK : 0);
+        switch (d3d8_mods_input(buttons)) {
+        case D3D8_MODS_SOUND_MOVE:   title_options_sound(0); break;
+        case D3D8_MODS_SOUND_ACCEPT: title_options_sound(1); break;
+        case D3D8_MODS_SOUND_BACK:   title_options_sound(2); break;
+        default: break;
+        }
+        return TITLE_OPTIONS_STATE;
+    }
+
+    if (focused) {
+        if (back) {                  /* the title's own Back path takes it from here */
+            focused = 0;
+            d3d8_mods_set_row_focus(0);
+            return 0;
+        }
+        if (accept) {
+            title_options_sound(1);
+            d3d8_mods_open_page();
+            return TITLE_OPTIONS_STATE;
+        }
+        if (dir & 3) {
+            TITLE_OPTIONS_CURSOR = (dir & 1) ? TITLE_OPTIONS_LAST_ROW : 0;
+            focused = 0;
+            d3d8_mods_set_row_focus(0);
+            title_options_sound(0);
+            return TITLE_OPTIONS_REFOCUS;
+        }
+        return TITLE_OPTIONS_STATE;
+    }
+
+    if (!accept && !back &&
+        (((dir & 2) && TITLE_OPTIONS_CURSOR == TITLE_OPTIONS_LAST_ROW) ||
+         ((dir & 1) && TITLE_OPTIONS_CURSOR == 0))) {
+        uint32_t saved_esi = esi;
+        esi = obj;                   /* 0x00115F60 reads the list from esi */
+        eax = (uint32_t)(int32_t)(int8_t)TITLE_OPTIONS_CURSOR;
+        PUSH32(esp, TITLE_OPTIONS_STATE);
+        sub_00115F60();
+        esi = saved_esi;
+        title_options_sound(0);
+        focused = 1;
+        d3d8_mods_set_row_focus(1);
+        return TITLE_OPTIONS_STATE;
+    }
+    return 0;
+}
+
+static void title_mods_options_state(void)
+{
+    uint32_t saved_ebp = g_ebp;
+    uint32_t next = title_mods_options_tick(MEM32(esp + 4));
+    g_ebp = saved_ebp;
+    if (next) {
+        eax = next;
+        esp += 4;
+        return;
+    }
+    sub_0011C140();
 }
 
 /* ── Field of view (Mods menu) ──
@@ -1883,6 +2059,8 @@ recomp_func_t recomp_lookup_manual(uint32_t xbox_va)
      * overridden here has to be re-registered in this function too.
      */
     if (xbox_va == OPTIONS_STATE) return mods_options_state;
+    if (xbox_va == TITLE_OPTIONS_STATE) return title_mods_options_state;
+    if (xbox_va == GAME_OVER_STATE) return game_over_state;
     if (xbox_va == 0x001DA7DB) return sub_001DA7DB;
     if (xbox_va == 0x001D3FD9) return sub_001D3FD9;
     /* XInput, above. The title calls these directly, but a dispatch entry

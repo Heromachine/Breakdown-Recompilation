@@ -48,4 +48,12 @@
 #             whose node pointed to itself). With game release/0.3.0 a5081b5: gate-1204 bd-1 185 s and
 #             bd-2 420 s to hon_under, 0 FATAL, 0 lock warnings, 0 unowned leaves, 17 contended of 1.37M
 #             enters (longest 0.17 ms); Burnout 60 s clean. HeroLab dd64b930.
-cf25cbf118cdba43705d017dc3b30ff0ed90fdbe
+# 2026-12-06: 9cfaf59 (breakdown/mouse-keyboard 17ae75b + 50e2826: keyboard stand-in can step aside for the
+#             title's own mouse and keyboard, Mods rows for it; a full-screen or maximised window keeps its
+#             size. breakdown/mods-2 9cfaf59: Shadow quality (per-surface scale for shadow maps), the Mods row
+#             placeable and drawn in a title-menu look with embedded Liberation fonts). With game
+#             release/0.3.1 1322e04, clean archives: gate-031 lift 12,811/12,819, 0 failed, 20 fixes 0
+#             problems; bd-1 185 s and bd-2 420 s to hon_under, 0 FATAL/bugcheck/ICALL/unrecognised, 0 lock
+#             warnings, 0 unowned leaves, 15 contended of 1.39M enters (longest 0.17 ms), XA2 48 kHz;
+#             Burnout 60 s clean. HeroGame tests 1-5 played. HeroLab 5b89bce3, f8e4e0d3.
+9cfaf599813c99556f2253985c4300f94bf3d7ce
