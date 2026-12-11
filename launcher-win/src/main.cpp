@@ -3,11 +3,14 @@
 // One window, start to finish, like the PS1 launchers:
 //
 //   1. First run only: ask for the player's own Breakdown ISO. Remembered.
-//   2. Build: tools\project\tools\build_from_iso.py turns the disc into
+//   2. First build only: ask where the recompiled game goes (about 3 GB; the
+//      default is under %LOCALAPPDATA%). Remembered; Options can move it.
+//   3. Build: tools\project\tools\build_from_iso.py turns the disc into
 //      breakdown_game.dll (the recompiled game plus the xboxrecomp runtime),
 //      using the Python and zig shipped in tools\. Once.
-//   3. Splash: the honeycomb, Play, Exit.
-//   4. Play: the menu lets go of the window and the game DLL draws into it.
+//   4. Splash: the honeycomb, Play, Exit. A finished build plays without the
+//      disc image; the image is needed only to build.
+//   5. Play: the menu lets go of the window and the game DLL draws into it.
 //
 // The game DLL claims the Xbox address space (breakdown_game_prepare) BEFORE
 // this program creates its own Direct3D device for the menu: a graphics
@@ -18,7 +21,9 @@
 //
 // Where things live:
 //   <folder with Breakdown.exe>\tools\   python\, zig\, toolkit\, project\, VERSION
-//   %LOCALAPPDATA%\BreakdownRecomp\      settings.ini, work\, logs\
+//   %LOCALAPPDATA%\BreakdownRecomp\      settings.ini, logs\, and work\ unless
+//                                        the player chose another folder for it
+//                                        (settings.ini work=, see WorkDir)
 //   (BREAKDOWN_TOOLS and BREAKDOWN_DATA override them, for testing)
 //
 // Nothing here is derived from the game; the player's disc is the only input.
@@ -30,6 +35,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -49,7 +55,7 @@
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
-static const char *kVersion = "0.3.1";
+static const char *kVersion = "0.3.2";
 static const int kGameApi = 1;   // must match BREAKDOWN_GAME_API in src/main.c
 
 // ── Small helpers ───────────────────────────────────────────────
@@ -157,6 +163,163 @@ static void Log(const char *fmt, ...)
     fflush(g_log);
 }
 
+// ── Folders ─────────────────────────────────────────────────────
+
+static bool DirExists(const std::wstring &p)
+{
+    DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// A full path without a trailing separator (a drive root keeps its own).
+static std::wstring NormalDir(const std::wstring &p)
+{
+    std::wstring f = FullPath(p);
+    while (f.size() > 3 && (f.back() == L'\\' || f.back() == L'/')) f.pop_back();
+    return f;
+}
+
+static bool SamePath(const std::wstring &a, const std::wstring &b)
+{
+    std::wstring x = NormalDir(a), y = NormalDir(b);
+    return CompareStringOrdinal(x.c_str(), (int)x.size(), y.c_str(), (int)y.size(), TRUE) == CSTR_EQUAL;
+}
+
+// True when `inner` is `outer` or somewhere below it.
+static bool PathInside(const std::wstring &inner, const std::wstring &outer)
+{
+    std::wstring i = NormalDir(inner), o = NormalDir(outer);
+    if (SamePath(i, o)) return true;
+    if (o.back() != L'\\') o += L'\\';
+    return i.size() > o.size() &&
+           CompareStringOrdinal(i.c_str(), (int)o.size(), o.c_str(), (int)o.size(), TRUE) == CSTR_EQUAL;
+}
+
+// Free bytes on the drive that holds `p`, which need not exist yet: the
+// nearest folder above it that does is asked. 0 when there is none (a drive
+// that is not connected).
+static unsigned long long FreeBytes(const std::wstring &p)
+{
+    std::wstring d = NormalDir(p);
+    while (!DirExists(d)) {
+        size_t s = d.find_last_of(L"\\/");
+        if (s == std::wstring::npos) return 0;
+        if (s <= 2) {   // up to the drive root, "X:\", which keeps its separator
+            d = d.substr(0, 3);
+            if (!DirExists(d)) return 0;
+            break;
+        }
+        d = d.substr(0, s);
+    }
+    ULARGE_INTEGER avail;
+    return GetDiskFreeSpaceExW(d.c_str(), &avail, nullptr, nullptr) ? avail.QuadPart : 0;
+}
+
+static std::string Gigabytes(unsigned long long bytes)
+{
+    char b[32];
+    snprintf(b, sizeof b, "%.1f GB", bytes / 1e9);
+    return b;
+}
+
+// Creates the folder (and any missing ones above it) and writes a test file
+// in it, the way the PS1 launchers check a chosen folder. "" when it can be
+// used, else a sentence for the player.
+static std::string PrepareFolder(const std::wstring &dir)
+{
+    int r = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
+    if (r != ERROR_SUCCESS && r != ERROR_ALREADY_EXISTS && r != ERROR_FILE_EXISTS)
+        return "That folder cannot be created (error " + std::to_string(r) + ").";
+    if (!DirExists(dir)) return "That is a file, not a folder.";
+    HANDLE h = CreateFileW(Join(dir, L".breakdown-write-test").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "Breakdown cannot write to that folder.";
+    DWORD n;
+    BOOL ok = WriteFile(h, "x", 1, &n, nullptr);
+    CloseHandle(h);
+    return ok ? std::string() : "Breakdown cannot write to that folder.";
+}
+
+// The folder dialog (Windows' own "Browse For Folder"). It runs on a thread of
+// its own, set up as a single-threaded COM apartment, because it does not work
+// on the window's thread: the game DLL, prepared before the menu appears, has
+// made that thread a multithreaded apartment (XAudio2 asks for one), where
+// SHBrowseForFolder with the new dialog style fails -- on Windows the launcher
+// froze the moment Choose folder... was pressed (0.3.1's saves button too;
+// Wine does not mind). The menu keeps drawing and handling messages while the
+// dialog is open, which the dialog needs, as it talks to its owner window, and
+// is disabled meanwhile (see PickingFolder). One dialog at a time; the screen
+// that opened it collects the answer with TakePickedFolder.
+enum class PickFor { None, Saves, Work, Location };
+static std::mutex g_pickLock;
+static PickFor g_pickFor = PickFor::None;   // what the open dialog is for
+static bool g_pickDone;
+static std::wstring g_pickResult;
+
+static bool PickingFolder()
+{
+    std::lock_guard<std::mutex> g(g_pickLock);
+    return g_pickFor != PickFor::None && !g_pickDone;
+}
+
+static int CALLBACK PickCallback(HWND hwnd, UINT msg, LPARAM, LPARAM)
+{
+    // Opened from another thread, the dialog could come up behind the launcher.
+    if (msg == BFFM_INITIALIZED) SetForegroundWindow(hwnd);
+    return 0;
+}
+
+static void PickFolder(HWND owner, const wchar_t *title, PickFor purpose)
+{
+    {
+        std::lock_guard<std::mutex> g(g_pickLock);
+        if (g_pickFor != PickFor::None) return;
+        g_pickFor = purpose;
+        g_pickDone = false;
+        g_pickResult.clear();
+    }
+    // Testing aid: BREAKDOWN_TEST_FOLDER answers the dialog, which a scripted
+    // run cannot drive.
+    std::wstring test = Env(L"BREAKDOWN_TEST_FOLDER");
+    if (!test.empty()) {
+        std::lock_guard<std::mutex> g(g_pickLock);
+        g_pickResult = FullPath(test);
+        g_pickDone = true;
+        return;
+    }
+    std::wstring text = title;
+    std::thread([owner, text] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        BROWSEINFOW bi = {};
+        bi.hwndOwner = owner;
+        bi.lpszTitle = text.c_str();
+        bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        bi.lpfn = PickCallback;
+        std::wstring out;
+        if (PIDLIST_ABSOLUTE id = SHBrowseForFolderW(&bi)) {
+            wchar_t path[MAX_PATH * 4];
+            if (SHGetPathFromIDListW(id, path)) out = FullPath(path);
+            CoTaskMemFree(id);
+        }
+        CoUninitialize();
+        std::lock_guard<std::mutex> g(g_pickLock);
+        g_pickResult = out;
+        g_pickDone = true;
+    }).detach();
+}
+
+// True once, when the dialog opened for `purpose` has closed; `out` is the
+// folder chosen, empty if it was cancelled.
+static bool TakePickedFolder(PickFor purpose, std::wstring &out)
+{
+    std::lock_guard<std::mutex> g(g_pickLock);
+    if (g_pickFor != purpose || !g_pickDone) return false;
+    out = g_pickResult;
+    g_pickFor = PickFor::None;
+    g_pickDone = false;
+    return true;
+}
+
 static void InitPaths()
 {
     wchar_t exe[MAX_PATH * 4];
@@ -171,11 +334,8 @@ static void InitPaths()
     std::wstring data = Env(L"BREAKDOWN_DATA");
     if (data.empty()) data = Join(Env(L"LOCALAPPDATA"), L"BreakdownRecomp");
     g_paths.data = FullPath(data);
-    g_paths.work = Join(g_paths.data, L"work");
     g_paths.logs = Join(g_paths.data, L"logs");
     g_paths.settings = Join(g_paths.data, L"settings.ini");
-    g_paths.ready = Join(g_paths.work, L"ready.txt");
-    g_paths.dll = Join(g_paths.work, L"build\\breakdown_game.dll");
     g_paths.python = Join(g_paths.tools, L"python\\python.exe");
     g_paths.script = Join(g_paths.tools, L"project\\tools\\build_from_iso.py");
 
@@ -196,6 +356,33 @@ static void SetFullscreen(bool on);
 static std::wstring DefaultSaveDir() { return Join(Env(L"LOCALAPPDATA"), L"xboxrecomp"); }
 static std::wstring SaveDir() { return g_saveDir.empty() ? DefaultSaveDir() : g_saveDir; }
 
+// Where the recompiled game goes: the extracted disc, the recompiler's
+// working files and the built DLL, about 2.7 GB. settings.ini work= holds a
+// folder the player chose; empty is the default, <data>\work, as in every
+// earlier release. A missing work= line means the player has not been asked
+// yet (an upgrade from 0.3.1 or older): the next build asks first.
+// copy_from= is set only between choosing a new folder in Options and the
+// restart that copies the build there (see CopyJob).
+static std::wstring g_workDir, g_copyFrom;
+static bool g_workAsked;
+
+static std::wstring DefaultWorkDir() { return Join(g_paths.data, L"work"); }
+static std::wstring WorkDir() { return g_workDir.empty() ? DefaultWorkDir() : g_workDir; }
+
+static void ApplyWorkPaths()
+{
+    g_paths.work = WorkDir();
+    g_paths.ready = Join(g_paths.work, L"ready.txt");
+    g_paths.dll = Join(g_paths.work, L"build\\breakdown_game.dll");
+}
+
+// What settings.ini stores for a folder: "" for the default, so it keeps
+// following the data folder.
+static std::wstring StoredWorkDir(const std::wstring &dir)
+{
+    return SamePath(dir, DefaultWorkDir()) ? std::wstring() : NormalDir(dir);
+}
+
 static void LoadSettings()
 {
     auto kv = ReadKeyValues(g_paths.settings);
@@ -207,6 +394,10 @@ static void LoadSettings()
     if (g_brightness > 50) g_brightness = 50;
     g_saveDir = kv[L"saves"];
     g_fullscreen = kv[L"fullscreen"] == L"1";
+    g_workAsked = kv.count(L"work") != 0;
+    g_workDir = kv[L"work"];
+    g_copyFrom = kv[L"copy_from"];
+    ApplyWorkPaths();
 }
 
 static void SaveSettings()
@@ -217,7 +408,28 @@ static void SaveSettings()
     fprintf(f, "picture=%d\n", g_brightness);
     fprintf(f, "saves=%s\n", Utf8(g_saveDir).c_str());
     fprintf(f, "fullscreen=%d\n", g_fullscreen ? 1 : 0);
+    if (g_workAsked) fprintf(f, "work=%s\n", Utf8(g_workDir).c_str());
+    if (!g_copyFrom.empty()) fprintf(f, "copy_from=%s\n", Utf8(g_copyFrom).c_str());
     fclose(f);
+}
+
+// Game and build logs pile up (106 MB on one test machine after a month).
+// Keep the newest of each; launcher.log is small and kept whole.
+static void PruneLogs(size_t keep = 10)
+{
+    for (const wchar_t *pattern : { L"game-*.log", L"build-*.log" }) {
+        std::vector<std::wstring> names;
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(Join(g_paths.logs, pattern).c_str(), &fd);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        do {
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) names.push_back(fd.cFileName);
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+        if (names.size() <= keep) continue;
+        std::sort(names.begin(), names.end());   // the names carry the date and time
+        for (size_t i = 0; i + keep < names.size(); i++) DeleteFileW(Join(g_paths.logs, names[i]).c_str());
+    }
 }
 
 // Handed to the game through the CRT environment it shares with this
@@ -259,6 +471,7 @@ enum {
     ModResolution, ModWidescreen, ModFov, ModShadows, ModMipmaps, ModAniso,
     ModBloom, ModFogIntensity, ModFogDistance, ModFogBrightness,
     ModFastPickups, ModButtonLayout, ModGodMode, ModMouseKeyboard, ModMouseSensitivity, ModInvertMouse,
+    ModFrameRate,
     ModCount
 };
 struct ModSetting {
@@ -272,6 +485,7 @@ static ModSetting g_mods[ModCount] = {
     { "FOG_BRIGHTNESS", 0, 0, 100 },
     { "FAST_PICKUPS", 100, 100, 400 },  { "BUTTON_LAYOUT", 0, 0, 6 },     { "GOD_MODE", 0, 0, 1 },
     { "MOUSE_KEYBOARD", 1, 0, 1 },      { "MOUSE_SENSITIVITY", 10, 1, 20 }, { "INVERT_MOUSE", 0, 0, 1 },
+    { "FRAME_RATE", 30, 30, 60 },
 };
 
 static std::wstring ModsPath() { return Join(SaveDir(), L"mods.ini"); }
@@ -286,6 +500,7 @@ static int ClampMod(int i, int v)
         while (p * 2 <= v) p *= 2;
         v = p;
     }
+    if (i == ModFrameRate) v = v >= 45 ? 60 : 30;   // one or the other, as the game's slider steps
     return v;
 }
 
@@ -383,13 +598,17 @@ static std::string ValidateIso(const std::wstring &path)
     return ok ? std::string() : "That is not an Xbox disc image.";
 }
 
-// A finished build for this disc and this release of the launcher.
-static bool BuildIsReady()
+// A finished build for this release of the launcher in `work`. The disc image
+// it came from need not still be there: the build holds its own extracted
+// copy, so the image is needed only to build (GitHub issue #1). A different
+// image is only ever chosen on the disc screen, which builds again.
+static bool BuildReadyIn(const std::wstring &work)
 {
-    auto kv = ReadKeyValues(g_paths.ready);
-    return !g_isoPath.empty() && kv[L"iso"] == g_isoPath &&
-           kv[L"version"] == BundleVersion() && FileExists(g_paths.dll);
+    auto kv = ReadKeyValues(Join(work, L"ready.txt"));
+    return kv[L"version"] == BundleVersion() && FileExists(Join(work, L"build\\breakdown_game.dll"));
 }
+
+static bool BuildIsReady() { return BuildReadyIn(g_paths.work); }
 
 // ── The game DLL ────────────────────────────────────────────────
 
@@ -572,6 +791,193 @@ private:
             errors.push_back(line.substr(2));
             if (errors.size() > 14) errors.erase(errors.begin() + 1);
         }
+    }
+};
+
+// ── Moving the recompiled game ──────────────────────────────────
+
+// What a work folder holds: everything the build and the game write there.
+// Only these are ever removed from an old folder, so a folder the player
+// chose keeps anything else they put in it.
+static const wchar_t *const kWorkEntries[] = {
+    L"build", L"game_files", L"project", L"stamps", L"toolkit", L"zig-cache", L"zig-toolchain",
+    L"ready.txt", L"xbox_kernel.log", L"icall_targets.dump",
+};
+// zig's compile cache only speeds up a rebuild; it is not copied.
+static const wchar_t *kNotCopied = L"zig-cache";
+// A fresh build needs about 2.7 GB (2.1 GB of it the extracted disc).
+static const unsigned long long kBuildBytes = 3000000000ULL;
+
+// Removes a folder that should now be empty. Windows deletes a file only when
+// the last handle on it closes, and an antivirus scan or the search indexer
+// often still holds a file just deleted, so for a moment the folder is "not
+// empty". On HeroGame the old 2.3 GB copy's folder was left behind, empty,
+// this way. Retried for up to two seconds; a folder that still holds anything
+// else is left alone.
+static bool RemoveEmptyFolder(const std::wstring &p)
+{
+    for (int i = 0; i < 20; i++) {
+        if (RemoveDirectoryW(p.c_str()) || !DirExists(p)) return true;
+        if (GetLastError() != ERROR_DIR_NOT_EMPTY && GetLastError() != ERROR_SHARING_VIOLATION) return false;
+        Sleep(100);
+    }
+    return false;
+}
+
+// Deletes a file or a folder and everything in it. A link (junction or
+// symlink) is removed itself, never followed.
+static bool RemoveTree(const std::wstring &p)
+{
+    DWORD a = GetFileAttributesW(p.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return true;
+    if (a & FILE_ATTRIBUTE_READONLY) SetFileAttributesW(p.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+    if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return DeleteFileW(p.c_str()) != 0;
+    if (!(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(Join(p, L"*").c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L".."))
+                    RemoveTree(Join(p, fd.cFileName));
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    return RemoveEmptyFolder(p);
+}
+
+struct FileItem { std::wstring rel; unsigned long long size; bool dir; };
+
+// Everything under `root` but zig-cache, folders first. Links are skipped.
+static void ListWork(const std::wstring &root, const std::wstring &rel, std::vector<FileItem> &out)
+{
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(Join(Join(root, rel), L"*").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        std::wstring name = fd.cFileName;
+        if (name == L"." || name == L".." || (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        if (rel.empty() && _wcsicmp(name.c_str(), kNotCopied) == 0) continue;
+        std::wstring r = rel.empty() ? name : Join(rel, name);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            out.push_back({ r, 0, true });
+            ListWork(root, r, out);
+        } else {
+            out.push_back({ r, ((unsigned long long)fd.nFileSizeHigh << 32) | fd.nFileSizeLow, false });
+        }
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
+
+static unsigned long long WorkBytes(const std::wstring &root)
+{
+    std::vector<FileItem> items;
+    ListWork(root, L"", items);
+    unsigned long long n = 0;
+    for (auto &i : items) n += i.size;
+    return n;
+}
+
+// Copies the recompiled game into a newly chosen folder, in the launch after
+// the choice (so nothing has loaded the game DLL from the old folder yet),
+// checks every file, and removes the old copy only if the player asks. The
+// same copy-never-move rule as the PS1 launchers.
+class CopyJob {
+public:
+    enum State { Copying, Copied, Removing, Removed, Failed };
+    std::mutex lock;
+    State state = Copying;
+    std::wstring from, to;
+    unsigned long long total = 0, done = 0, oldBytes = 0;
+    std::string current, error;
+
+    void Start(const std::wstring &src, const std::wstring &dst)
+    {
+        from = src;
+        to = dst;
+        std::thread([this] { Copy(); }).detach();
+    }
+
+    void RemoveOld()
+    {
+        { std::lock_guard<std::mutex> g(lock); state = Removing; }
+        std::thread([this] {
+            // Only what a build put there, then the folder if that left it empty.
+            for (const wchar_t *e : kWorkEntries) RemoveTree(Join(from, e));
+            bool gone = RemoveEmptyFolder(from);
+            Log("old copy removed: %s%s", Utf8(from).c_str(), gone ? "" : " (the folder stays: something else is in it)");
+            std::lock_guard<std::mutex> g(lock);
+            state = Removed;
+        }).detach();
+    }
+
+private:
+    unsigned long long fileBase = 0;
+
+    static DWORD CALLBACK Progress(LARGE_INTEGER, LARGE_INTEGER copied, LARGE_INTEGER, LARGE_INTEGER, DWORD,
+                                   DWORD, HANDLE, HANDLE, LPVOID self)
+    {
+        CopyJob *j = (CopyJob *)self;
+        std::lock_guard<std::mutex> g(j->lock);
+        j->done = j->fileBase + (unsigned long long)copied.QuadPart;
+        return PROGRESS_CONTINUE;
+    }
+
+    void Fail(const std::string &msg)
+    {
+        Log("copy failed: %s", msg.c_str());
+        // Take back what this copy put in the new folder; the old one is untouched.
+        for (const wchar_t *e : kWorkEntries) RemoveTree(Join(to, e));
+        RemoveEmptyFolder(to);
+        std::lock_guard<std::mutex> g(lock);
+        error = msg;
+        state = Failed;
+    }
+
+    void Copy()
+    {
+        std::vector<FileItem> items;
+        ListWork(from, L"", items);
+        unsigned long long bytes = 0;
+        for (auto &i : items) bytes += i.size;
+        {
+            std::lock_guard<std::mutex> g(lock);
+            total = bytes;
+        }
+        oldBytes = bytes;
+        Log("copying %zu items, %llu bytes: %s -> %s", items.size(), bytes, Utf8(from).c_str(), Utf8(to).c_str());
+        std::string e = PrepareFolder(to);
+        if (!e.empty()) return Fail(e);
+        unsigned long long free = FreeBytes(to);
+        if (free < bytes + 64000000ULL)
+            return Fail("The drive has " + Gigabytes(free) + " free; the game needs " + Gigabytes(bytes) + ".");
+        for (auto &i : items) {
+            std::wstring dst = Join(to, i.rel);
+            if (i.dir) {
+                if (!CreateDirectoryW(dst.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+                    return Fail("Could not create " + Utf8(dst) + " (error " + std::to_string(GetLastError()) + ").");
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> g(lock);
+                current = Utf8(i.rel);
+            }
+            if (!CopyFileExW(Join(from, i.rel).c_str(), dst.c_str(), Progress, this, nullptr, 0))
+                return Fail("Could not copy " + Utf8(i.rel) + " (error " + std::to_string(GetLastError()) + ").");
+            fileBase += i.size;
+        }
+        // Check the copy before anything relies on it.
+        for (auto &i : items) {
+            if (i.dir) continue;
+            WIN32_FILE_ATTRIBUTE_DATA d;
+            if (!GetFileAttributesExW(Join(to, i.rel).c_str(), GetFileExInfoStandard, &d) ||
+                (((unsigned long long)d.nFileSizeHigh << 32) | d.nFileSizeLow) != i.size)
+                return Fail("The copy of " + Utf8(i.rel) + " does not match the original.");
+        }
+        Log("copy checked: %llu bytes", bytes);
+        std::lock_guard<std::mutex> g(lock);
+        done = total;
+        state = Copied;
     }
 };
 
@@ -814,9 +1220,10 @@ public:
 
 // ── Screens ─────────────────────────────────────────────────────
 
-enum class Screen { Iso, Build, Splash, Restarting };
+enum class Screen { Iso, Location, Build, Copy, Splash, Restarting };
 static Screen g_screen;
 static Build *g_build;
+static CopyJob *g_copy;
 static Honeycomb g_honeycomb;
 static char g_isoInput[2048];
 static std::string g_isoProblem;
@@ -847,6 +1254,52 @@ static void StartBuild()
     g_screen = Screen::Build;
 }
 
+// The folder a chosen folder means for the recompiled game. A folder the
+// player picks gets its own BreakdownRecomp subfolder, so a drive root or a
+// busy folder is not filled with hundreds of files; a folder already called
+// that, or one that already holds a build, is used as it is. Choosing the
+// data folder itself means the default.
+static std::wstring WorkTargetFor(const std::wstring &picked)
+{
+    std::wstring p = NormalDir(picked);
+    if (SamePath(p, g_paths.data)) return DefaultWorkDir();
+    size_t s = p.find_last_of(L"\\/");
+    std::wstring name = s == std::wstring::npos ? p : p.substr(s + 1);
+    if (_wcsicmp(name.c_str(), L"BreakdownRecomp") == 0 || FileExists(Join(p, L"ready.txt")) ||
+        DirExists(Join(p, L"game_files")))
+        return p;
+    return Join(p, L"BreakdownRecomp");
+}
+
+// Can the recompiled game's folder be used right now? A folder on a drive
+// that is not connected (a USB disk) cannot.
+static bool WorkDirAvailable() { return DirExists(WorkDir()) || FreeBytes(WorkDir()) > 0; }
+
+// ── First build: where the recompiled game goes ──
+static std::wstring g_locChoice;
+static std::string g_locProblem, g_locNote;
+static bool g_locFocus;
+
+static void EnterLocation(const std::string &note = {})
+{
+    g_locChoice = WorkDirAvailable() ? WorkDir() : DefaultWorkDir();
+    g_locProblem.clear();
+    g_locNote = note;
+    g_locFocus = true;
+    g_screen = Screen::Location;
+}
+
+// After the disc: ask where the build goes the first time, or again when the
+// chosen folder's drive is gone; otherwise build.
+static void BuildOrAskWhere()
+{
+    if (!g_workAsked) EnterLocation();
+    else if (!WorkDirAvailable())
+        EnterLocation("The folder chosen for the recompiled game is not available: " + Utf8(WorkDir()) +
+                      ". Connect its drive, or choose another folder.");
+    else StartBuild();
+}
+
 static void DrawIso(HWND hwnd)
 {
     using namespace Theme;
@@ -873,7 +1326,7 @@ static void DrawIso(HWND hwnd)
                 g_isoPath = FullPath(p);
                 SaveSettings();
                 Log("disc image chosen: %s", Utf8(g_isoPath).c_str());
-                StartBuild();
+                BuildOrAskWhere();
             }
         }
         if (!g_isoProblem.empty()) {
@@ -896,7 +1349,7 @@ static void DrawBuild()
         { "compile", "Compile" },
         { "ready", "Ready" },
     };
-    bool again = false, choose = false, done = false;
+    bool again = false, choose = false, where = false, done = false;
     if (BeginPage("##build")) {
         std::lock_guard<std::mutex> g(g_build->lock);
         float w = ImGui::GetWindowWidth();
@@ -946,6 +1399,8 @@ static void DrawBuild()
             again = CentredButton("Try again", 340.f);
             Gap(6);
             choose = CentredButton("Choose a different disc image", 340.f);
+            Gap(6);
+            where = CentredButton("Build in a different folder", 340.f);
         }
     }
     ImGui::End();
@@ -953,6 +1408,7 @@ static void DrawBuild()
     // Acted on outside the lock: StartBuild replaces the build it guards.
     if (done) g_screen = Screen::Restarting;
     else if (again) StartBuild();
+    else if (where) EnterLocation();
     else if (choose) {
         g_isoPath.clear();
         SaveSettings();
@@ -961,28 +1417,302 @@ static void DrawBuild()
     }
 }
 
+// One line: the folder, then how much room its drive has.
+static void FolderLine(float x, float w, const std::wstring &dir, bool isDefault)
+{
+    using namespace Theme;
+    ImGui::SetCursorPosX(x);
+    ImGui::PushTextWrapPos(x + w);
+    ImGui::TextColored(Text, "%s%s", Utf8(dir).c_str(), isDefault ? "  (default)" : "");
+    ImGui::PopTextWrapPos();
+    ImGui::SetCursorPosX(x);
+    ImGui::PushFont(Small);
+    unsigned long long free = FreeBytes(dir);
+    std::wstring root = NormalDir(dir).substr(0, 3);
+    if (free) ImGui::TextColored(Dim, "%s has %s free.", Utf8(root).c_str(), Gigabytes(free).c_str());
+    else ImGui::TextColored(Warn, "That drive is not available.");
+    ImGui::PopFont();
+}
+
+static void DrawLocation()
+{
+    using namespace Theme;
+    if (BeginPage("##location")) {
+        bool picking = PickingFolder();   // the folder dialog is open: nothing here until it closes
+        if (picking) ImGui::BeginDisabled();
+        float w = fminf(640.f * Scale, ImGui::GetWindowWidth() - 80.f * Scale);
+        float x = (ImGui::GetWindowWidth() - w) * 0.5f;
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.16f);
+        Logo(Dim);
+        Gap(30);
+        CentredText("Where should the recompiled game go?", Text);
+        CentredText("Breakdown is rebuilt from your disc into this folder, about 3 GB, and runs from there.",
+                    Dim, Small);
+        CentredText("Your saved games are kept separately (see Options).", Dim, Small);
+        if (!g_locNote.empty()) {
+            Gap(8);
+            CentredText(g_locNote, Warn, Small);
+        }
+        Gap(20);
+
+        FolderLine(x, w, g_locChoice, SamePath(g_locChoice, DefaultWorkDir()));
+        Gap(8);
+        ImGui::SetCursorPosX(x);
+        if (ImGui::Button("Choose folder..."))
+            PickFolder(g_frame, L"Choose where the recompiled game goes", PickFor::Location);
+        std::wstring picked;
+        if (TakePickedFolder(PickFor::Location, picked) && !picked.empty()) {
+            g_locChoice = WorkTargetFor(picked);
+            g_locProblem.clear();
+        }
+        if (!SamePath(g_locChoice, DefaultWorkDir())) {
+            ImGui::SameLine();
+            if (ImGui::Button("Use default")) { g_locChoice = DefaultWorkDir(); g_locProblem.clear(); }
+        }
+
+        Gap(22);
+        bool go = CentredButton("Continue", 220.f);
+        // Continue is selected on arrival, as Play is on the menu, so a pad's
+        // first press does not land on whatever is nearest.
+        if (g_locFocus) { ImGui::SetItemDefaultFocus(); ImGui::SetKeyboardFocusHere(-1); g_locFocus = false; }
+        if (go) {
+            std::wstring t = g_locChoice;
+            g_locProblem = PrepareFolder(t);
+            bool built = g_locProblem.empty() && BuildReadyIn(t);
+            if (g_locProblem.empty() && !built && FreeBytes(t) < kBuildBytes)
+                g_locProblem = "That drive has " + Gigabytes(FreeBytes(t)) + " free; the build needs about 3 GB.";
+            if (g_locProblem.empty()) {
+                g_workDir = StoredWorkDir(t);
+                g_workAsked = true;
+                ApplyWorkPaths();
+                SaveSettings();
+                Log("recompiled game folder: %s%s", Utf8(WorkDir()).c_str(), built ? " (already built)" : "");
+                // A folder that already holds this release's build is used as it is.
+                if (built) g_screen = Screen::Restarting;
+                else StartBuild();
+            }
+        }
+        if (!g_locProblem.empty()) {
+            Gap(8);
+            CentredText(g_locProblem, Error);
+        }
+        if (picking) ImGui::EndDisabled();
+    }
+    ImGui::End();
+}
+
+static void DrawCopy()
+{
+    using namespace Theme;
+    CopyJob::State state;
+    std::string error, current;
+    float progress;
+    {
+        std::lock_guard<std::mutex> g(g_copy->lock);
+        state = g_copy->state;
+        error = g_copy->error;
+        current = g_copy->current;
+        progress = g_copy->total ? (float)((double)g_copy->done / (double)g_copy->total) : 0.f;
+    }
+    // The copy is checked: from here the new folder is the one in use, and a
+    // closed window must not copy again on the next launch.
+    if (state != CopyJob::Copying && state != CopyJob::Failed && !g_copyFrom.empty()) {
+        g_copyFrom.clear();
+        SaveSettings();
+    }
+    bool remove = false, keep = false, back = false;
+    static int shown = -1;   // the state last drawn: its first button is selected when it changes
+    if (BeginPage("##copy")) {
+        float w = fminf(640.f * Scale, ImGui::GetWindowWidth() - 80.f * Scale);
+        float x = (ImGui::GetWindowWidth() - w) * 0.5f;
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() * 0.14f);
+        TrimmedText("BREAKDOWN", Text, TrimRed, Title, 3.f);
+        CentredText(state == CopyJob::Failed ? "The recompiled game could not be moved"
+                                             : "Moving the recompiled game",
+                    state == CopyJob::Failed ? Error : Dim);
+        Gap(24);
+        ImGui::PushFont(Small);
+        ImGui::SetCursorPosX(x);
+        ImGui::PushTextWrapPos(x + w);
+        ImGui::TextColored(Dim, "From: %s", Utf8(g_copy->from).c_str());
+        ImGui::SetCursorPosX(x);
+        ImGui::TextColored(Dim, "To: %s", Utf8(g_copy->to).c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::PopFont();
+        Gap(18);
+        ImGui::SetCursorPosX(x);
+        switch (state) {
+        case CopyJob::Copying:
+            ImGui::ProgressBar(progress, ImVec2(w, 0.f), "Copying");
+            ImGui::SetCursorPosX(x);
+            ImGui::PushFont(Small);
+            ImGui::TextColored(Dim, "%s", current.size() > 90 ? (current.substr(0, 90) + "...").c_str() : current.c_str());
+            ImGui::PopFont();
+            break;
+        case CopyJob::Copied:
+            ImGui::PushTextWrapPos(x + w);
+            ImGui::TextColored(Text, "Copied and checked. The game now runs from the new folder.");
+            ImGui::SetCursorPosX(x);
+            ImGui::TextColored(Dim, "The old copy (%s) is still in the old folder. Remove it to get the space back?",
+                               Gigabytes(g_copy->oldBytes).c_str());
+            ImGui::PopTextWrapPos();
+            Gap(18);
+            remove = CentredButton("Remove the old copy", 340.f);
+            if (shown != state) { ImGui::SetItemDefaultFocus(); ImGui::SetKeyboardFocusHere(-1); }
+            Gap(6);
+            keep = CentredButton("Keep it", 340.f);
+            break;
+        case CopyJob::Removing:
+            ImGui::TextColored(Dim, "Removing the old copy...");
+            break;
+        case CopyJob::Removed:
+            keep = true;   // nothing more to ask
+            break;
+        case CopyJob::Failed:
+            ImGui::PushTextWrapPos(x + w);
+            ImGui::TextColored(Error, "%s", error.c_str());
+            ImGui::SetCursorPosX(x);
+            ImGui::TextColored(Dim, "Nothing was removed. The game keeps running from the old folder.");
+            ImGui::PopTextWrapPos();
+            Gap(18);
+            back = CentredButton("Back", 220.f);
+            if (shown != state) { ImGui::SetItemDefaultFocus(); ImGui::SetKeyboardFocusHere(-1); }
+            break;
+        }
+    }
+    ImGui::End();
+    shown = state;
+
+    if (remove) g_copy->RemoveOld();
+    else if (keep) g_screen = Screen::Restarting;
+    else if (back) {
+        g_workDir = StoredWorkDir(g_copy->from);
+        g_copyFrom.clear();
+        ApplyWorkPaths();
+        SaveSettings();
+        g_screen = Screen::Restarting;
+    }
+}
+
 enum class SplashPage { Main, Options, Mods, About };
 static SplashPage g_page = SplashPage::Main;
 
 static void ChooseSaveFolder(HWND owner)
 {
-    // The new-style folder dialog needs COM on this thread. Initialised here,
-    // only when the dialog is used, so nothing else in the process changes.
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    BROWSEINFOW bi = {};
-    bi.hwndOwner = owner;
-    bi.lpszTitle = L"Choose the folder for your Breakdown saved games";
-    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    PIDLIST_ABSOLUTE id = SHBrowseForFolderW(&bi);
-    if (!id) return;
-    wchar_t path[MAX_PATH * 4];
-    if (SHGetPathFromIDListW(id, path)) {
-        g_saveDir = FullPath(path);
-        LoadMods();   // the folder's own mods.ini, if it has one
-        SaveSettings();
-        Log("save folder chosen: %s", Utf8(g_saveDir).c_str());
+    PickFolder(owner, L"Choose the folder for your Breakdown saved games", PickFor::Saves);
+}
+
+// Each frame of the Options page: the saves folder, once its dialog closes.
+static void TakeSaveFolder()
+{
+    std::wstring p;
+    if (!TakePickedFolder(PickFor::Saves, p) || p.empty()) return;
+    g_saveDir = p;
+    LoadMods();   // the folder's own mods.ini, if it has one
+    SaveSettings();
+    Log("save folder chosen: %s", Utf8(g_saveDir).c_str());
+}
+
+static void OpenFolder(const std::wstring &dir);
+
+// Options: moving the recompiled game. Choosing a folder only proposes it;
+// the player then picks copy (keeps playing as it is), build there (needs the
+// disc), or cancel. Either restarts Breakdown, because the running launcher
+// has the game DLL loaded from the current folder.
+static std::wstring g_moveTarget;
+static std::string g_moveProblem;
+static bool g_moveAdopt;
+static unsigned long long g_moveBytes;
+
+static void ProposeMove(const std::wstring &target)
+{
+    g_moveTarget.clear();
+    g_moveProblem.clear();
+    if (SamePath(target, WorkDir())) {
+        g_moveProblem = "The recompiled game is already in that folder.";
+        return;
     }
-    CoTaskMemFree(id);
+    if (PathInside(target, WorkDir()) || PathInside(WorkDir(), target)) {
+        g_moveProblem = "Choose a folder that is not inside the current one.";
+        return;
+    }
+    g_moveTarget = target;
+    g_moveAdopt = BuildReadyIn(target);
+    g_moveBytes = g_moveAdopt ? 0 : WorkBytes(WorkDir());
+}
+
+static void ConfirmMove(bool copy)
+{
+    std::string e = PrepareFolder(g_moveTarget);
+    unsigned long long need = g_moveAdopt ? 0 : copy ? g_moveBytes + 64000000ULL : kBuildBytes;
+    unsigned long long free = FreeBytes(g_moveTarget);
+    if (e.empty() && free < need)
+        e = "That drive has " + Gigabytes(free) + " free; this needs about " + Gigabytes(need) + ".";
+    if (!e.empty()) { g_moveProblem = e; return; }
+    if (copy && !g_moveAdopt) g_copyFrom = WorkDir();
+    Log("recompiled game folder: %s -> %s (%s)", Utf8(WorkDir()).c_str(), Utf8(g_moveTarget).c_str(),
+        g_moveAdopt ? "use its build" : copy ? "copy" : "build there");
+    g_workDir = StoredWorkDir(g_moveTarget);
+    g_workAsked = true;
+    ApplyWorkPaths();
+    SaveSettings();
+    g_moveTarget.clear();
+    g_screen = Screen::Restarting;
+}
+
+static void DrawWorkFolder(float x, float w)
+{
+    using namespace Theme;
+    std::wstring picked;
+    if (TakePickedFolder(PickFor::Work, picked) && !picked.empty()) ProposeMove(WorkTargetFor(picked));
+    ImGui::SetCursorPosX(x);
+    ImGui::TextColored(Text, "Recompiled game folder");
+    FolderLine(x, w, WorkDir(), g_workDir.empty());
+    Gap(6);
+    ImGui::SetCursorPosX(x);
+    if (ImGui::Button("Choose folder...##work"))
+        PickFolder(g_frame, L"Choose where the recompiled game goes", PickFor::Work);
+    ImGui::SameLine();
+    if (ImGui::Button("Open folder##work")) OpenFolder(WorkDir());
+    if (!g_workDir.empty()) {
+        ImGui::SameLine();
+        if (ImGui::Button("Use default##work")) ProposeMove(DefaultWorkDir());
+    }
+
+    if (!g_moveTarget.empty()) {
+        Gap(8);
+        ImGui::SetCursorPosX(x);
+        ImGui::PushTextWrapPos(x + w);
+        ImGui::TextColored(Impact, "Move it to %s?", Utf8(g_moveTarget).c_str());
+        ImGui::SetCursorPosX(x);
+        ImGui::PushFont(Small);
+        if (g_moveAdopt) {
+            ImGui::TextColored(Dim, "That folder already holds the recompiled game. Breakdown restarts and uses it.");
+        } else {
+            ImGui::TextColored(Dim, "Copy: Breakdown restarts and copies it there (%s), then offers to remove "
+                                    "the old copy. Build: Breakdown restarts and builds it there again from "
+                                    "your disc, about 5 minutes; the old copy stays where it is.",
+                               Gigabytes(g_moveBytes).c_str());
+        }
+        ImGui::PopFont();
+        ImGui::PopTextWrapPos();
+        ImGui::SetCursorPosX(x);
+        if (g_moveAdopt) {
+            if (ImGui::Button("Use it")) ConfirmMove(false);
+        } else {
+            if (ImGui::Button("Copy it there")) ConfirmMove(true);
+            ImGui::SameLine();
+            if (ImGui::Button("Build it there")) ConfirmMove(false);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel##move")) { g_moveTarget.clear(); g_moveProblem.clear(); }
+    }
+    if (!g_moveProblem.empty()) {
+        ImGui::SetCursorPosX(x);
+        ImGui::PushTextWrapPos(x + w);
+        ImGui::TextColored(Error, "%s", g_moveProblem.c_str());
+        ImGui::PopTextWrapPos();
+    }
 }
 
 static void OpenFolder(const std::wstring &dir)
@@ -1005,6 +1735,7 @@ static void DrawOptions(HWND hwnd)
     using namespace Theme;
     float w = fminf(640.f * Scale, ImGui::GetWindowWidth() - 80.f * Scale);
     float x = (ImGui::GetWindowWidth() - w) * 0.5f;
+    TakeSaveFolder();
 
     CentredText("Options", Impact);
     Gap(18);
@@ -1023,7 +1754,7 @@ static void DrawOptions(HWND hwnd)
                             "darker picture, right to brighten the dark parts.");
     ImGui::PopTextWrapPos();
 
-    Gap(26);
+    Gap(20);
     ImGui::SetCursorPosX(x);
     if (ImGui::Checkbox("Full screen", &g_fullscreen)) {
         SetFullscreen(g_fullscreen);
@@ -1032,7 +1763,7 @@ static void DrawOptions(HWND hwnd)
     ImGui::SetCursorPosX(x);
     ImGui::TextColored(Dim, "F11 or Alt+Enter switches at any time, in the game as well.");
 
-    Gap(26);
+    Gap(20);
     ImGui::SetCursorPosX(x);
     ImGui::TextColored(Text, "Saved games folder");
     ImGui::SetCursorPosX(x);
@@ -1054,6 +1785,9 @@ static void DrawOptions(HWND hwnd)
     ImGui::TextColored(Dim, "Saves already made are not moved. To keep them, copy the contents of the "
                             "old folder into the new one.");
     ImGui::PopTextWrapPos();
+
+    Gap(20);
+    DrawWorkFolder(x, w);
 
     BackButton();
 }
@@ -1144,6 +1878,14 @@ static void DrawMods()
         stepped("##res", ModResolution, 1, t);
         about("The size the game is drawn at. Higher is sharper and needs a faster graphics card.");
 
+        if (g_mods[ModFrameRate].value <= 30) snprintf(t, sizeof t, "30 fps (original)");
+        else snprintf(t, sizeof t, "60 fps");
+        name("Frame rate");
+        stepped("##fps", ModFrameRate, 30, t);
+        about("Gameplay at 60 frames a second instead of the original 30; menus already run at 60. "
+              "Smoother, and needs a faster PC, more so at a higher Resolution. Changes apply at once, "
+              "in the pause menu too.");
+
         name("Widescreen");
         toggle("wide", ModWidescreen);
         about("A 16:9 picture in gameplay. Movies and menus stay 4:3.");
@@ -1153,11 +1895,6 @@ static void DrawMods()
         name("Field of view");
         stepped("##fov", ModFov, 5, t);
         about("How wide the view is.");
-
-        name("Shadow quality");
-        stepped("##shadows", ModShadows, 1, kShadowNames[g_mods[ModShadows].value]);
-        about("Sharper shadows cast by people: Medium draws them in twice the detail, High in four "
-              "times, which needs a faster graphics card. Low is the original.");
 
         name("Generated mipmaps");
         toggle("mips", ModMipmaps);
@@ -1204,6 +1941,11 @@ static void DrawMods()
         name("Fog brightness");
         stepped("##fogb", ModFogBrightness, 5, t);
         about("Lifts the fog's color toward white.");
+
+        name("Shadow quality");
+        stepped("##shadows", ModShadows, 1, kShadowNames[g_mods[ModShadows].value]);
+        about("Sharper shadows cast by people: Medium draws them in twice the detail, High in four "
+              "times, which needs a faster graphics card. Low is the original.");
 
         section("Gameplay");
 
@@ -1344,13 +2086,18 @@ static void DrawSplash(HWND hwnd)
             dl->AddRectFilled(vp->WorkPos, ImVec2(vp->WorkPos.x + vp->WorkSize.x,
                                                   vp->WorkPos.y + vp->WorkSize.y), Col(Bg, 0.90f));
             ImGui::SetCursorPosY(40.f * Scale);
+            // While a folder dialog from Options is open, the page waits for it
+            // (a pad still reaches the menu through XInput).
+            bool picking = PickingFolder();
+            if (picking) ImGui::BeginDisabled();
             if (g_page == SplashPage::Options) DrawOptions(hwnd);
             else if (g_page == SplashPage::Mods) DrawMods();
             else DrawAbout();
+            if (picking) ImGui::EndDisabled();
             // B on the pad, or Escape, goes back -- unless a slider or text
             // field is being edited, where the same key means "stop editing".
-            if (!ImGui::IsAnyItemActive() && (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-                                              ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
+            if (!picking && !ImGui::IsAnyItemActive() &&
+                (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
                 g_page = SplashPage::Main;
                 g_focusPlay = true;
             }
@@ -1659,16 +2406,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         Utf8(g_paths.data).c_str());
     LoadSettings();
     LoadMods();
+    PruneLogs();
+    Log("recompiled game folder: %s%s", Utf8(WorkDir()).c_str(), g_workAsked ? "" : " (not asked yet)");
+
+    // A move chosen in Options, copied now, before anything loads the game
+    // DLL from either folder. Dropped if there is nothing left to copy.
+    if (!g_copyFrom.empty() && (!DirExists(g_copyFrom) || SamePath(g_copyFrom, WorkDir()))) {
+        Log("nothing to copy from %s", Utf8(g_copyFrom).c_str());
+        g_copyFrom.clear();
+        SaveSettings();
+    }
 
     // Order matters: prepare the game, if it is built, before any Direct3D.
+    // A finished build plays without the disc image; the image is only needed
+    // to build.
     bool haveIso = !g_isoPath.empty() && ValidateIso(g_isoPath).empty();
-    if (haveIso && BuildIsReady()) {
+    bool build = false;
+    if (!g_copyFrom.empty()) {
+        g_copy = new CopyJob();
+        g_screen = Screen::Copy;
+    } else if (BuildIsReady()) {
         if (PrepareGame()) Log("game prepared; log %s", Utf8(g_gameLog).c_str());
         else Log("prepare failed: %s", g_gameError.c_str());
         g_screen = Screen::Splash;
+    } else if (haveIso) {
+        build = true;   // asks where first if it has to (BuildOrAskWhere), once the window is up
+        g_screen = Screen::Build;
     } else {
-        if (!haveIso) g_isoPath.clear();
-        g_screen = haveIso ? Screen::Build : Screen::Iso;
+        g_isoPath.clear();
+        g_screen = Screen::Iso;
     }
 
     WNDCLASSEXW fc = { sizeof fc };
@@ -1734,7 +2500,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
     ImGui_ImplDX11_Init(g_device, g_context);
     g_menuLive = true;
 
-    if (g_screen == Screen::Build) StartBuild();
+    if (build) BuildOrAskWhere();
+    if (g_screen == Screen::Copy) g_copy->Start(g_copyFrom, WorkDir());
     // Testing aid: BREAKDOWN_AUTOPLAY=1 presses Play as soon as the splash is up.
     if (g_screen == Screen::Splash && g_gameRun && Env(L"BREAKDOWN_AUTOPLAY") == L"1")
         g_playRequested = true;
@@ -1766,7 +2533,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int)
         ImGui::PushFont(Theme::Body);
         switch (g_screen) {
         case Screen::Iso: DrawIso(hwnd); break;
+        case Screen::Location: DrawLocation(); break;
         case Screen::Build: DrawBuild(); break;
+        case Screen::Copy: DrawCopy(); break;
         case Screen::Splash: DrawSplash(hwnd); break;
         case Screen::Restarting:
             if (Theme::BeginPage("##restart")) {

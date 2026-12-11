@@ -98,6 +98,17 @@ FIXES = [
      "XBOXRECOMP_PICKUP_TRACE script state log"),
     (0x00096CE0, 0, "{ extern void breakdown_trace_native(void); breakdown_trace_native(); }",
      "XBOXRECOMP_PICKUP_TRACE script native call log"),
+    # 0x00021C50(n) clamps n into eax and stores it at 0x434F60, vblanks per
+    # frame. loc_00021C6D is that store for n > 0 (n <= 0 stores 1 elsewhere).
+    (0x00021C6D, 0, "{ extern uint32_t breakdown_frame_vblanks(uint32_t); eax = breakdown_frame_vblanks(eax); }",
+     "XBOXRECOMP_FPS60 frame rate, see recomp_manual.c"),
+    # The main loop's branch for 1 vblank per frame, where the title would
+    # rely on BlockUntilVerticalBlank. eax holds 1, the wait's target.
+    (0x0018EAB8, 0, "{ extern int breakdown_frame_wait(void); if (breakdown_frame_wait()) goto loc_0018EAC4; }",
+     "XBOXRECOMP_FPS60: pace overridden frames on the title's vblank counter"),
+    # Once per main-loop frame, just after its vblank wait.
+    (0x0018EACC, 0, "{ extern void breakdown_frame_tick(void); breakdown_frame_tick(); }",
+     "XBOXRECOMP_FPS_TRACE loop rate and time step"),
     (0x00059973, 2, "{ extern double breakdown_time_scale(void); fp_top() = fp_top() * breakdown_time_scale(); }",
      "Mods menu fast pickups: time step"),
     (0x000599AB, 1, "{ extern double breakdown_time_scale(void); fp_top() = fp_top() * breakdown_time_scale(); }",

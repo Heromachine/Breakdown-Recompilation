@@ -1,4 +1,4 @@
-Breakdown Recompilation 0.3.1 for Windows
+Breakdown Recompilation 0.3.2 for Windows
 =========================================
 
 A native PC build of Breakdown (Xbox, Namco, 2004), recompiled from your
@@ -11,7 +11,8 @@ What you need
 - Windows 10 or 11, 64-bit
 - A graphics card with Direct3D 11
 - Your own Breakdown (USA) Xbox disc image (.iso)
-- About 6 GB of free disk space for the one-time build
+- About 3 GB of free disk space for the recompiled game, on any drive
+  you choose
 - An Xbox-style controller is recommended
 
 Starting
@@ -23,12 +24,38 @@ a local disk than from a network share.
 1. Run Breakdown.exe.
    (Windows may warn that it is from an unknown publisher: choose
    "More info", then "Run anyway".)
-2. First time only: choose your disc image and press Continue. The game
-   is built from it. This takes a few minutes and happens once.
-3. Press Play.
+2. First time only: choose your disc image and press Continue.
+3. First time only: choose where the recompiled game goes, about 3 GB
+   (the default is in %LOCALAPPDATA%; any other drive works too), and
+   press Continue. The game is built there. This takes a few minutes and
+   happens once.
+4. Press Play.
 
-Later launches go straight to the menu. Updating to a new release
-rebuilds the game once, the same way.
+Later launches go straight to the menu, even if the disc image has been
+moved or deleted: the image is needed only to build. Updating to a new
+release rebuilds the game once, the same way.
+
+What's new in 0.3.2
+-------------------
+- 60 frames a second: a new Frame rate setting, 30 (the original) or
+  60, in the Display group of the Mods page. It is on the launcher's
+  Mods page and in the game's own, on the title screen and in the pause
+  menu, and changes straight away. 60 needs a faster PC.
+- No more black bars at the top and bottom. The game draws a picture a
+  little shorter than the screen, which TVs of the time hid. Gameplay,
+  cutscenes and movies are now enlarged slightly to fill the screen,
+  keeping their shape; a sliver at each side is trimmed.
+- Choose where the recompiled game goes: the first build asks for a
+  folder, on any drive (about 3 GB). Updating from 0.3.1 asks once too;
+  Continue keeps the usual place. Options has a new "Recompiled game
+  folder" setting to move it later.
+- The disc image is needed only to build: later launches start even if
+  it has been moved or deleted.
+- "Choose folder..." for the saved games folder no longer freezes the
+  launcher.
+- Shadow quality moved to the Effects group, to make room for Frame
+  rate.
+- Only the newest 10 build logs and 10 game logs are kept.
 
 What's new in 0.3.1
 -------------------
@@ -45,27 +72,6 @@ What's new in 0.3.1
 - A crash in the sound code during play is fixed.
 - Esc goes back in Options and on the Mods page, like Backspace.
 
-What's new in 0.3.0
--------------------
-- Mods: a new page in the game's own menus with picture, effect and
-  gameplay options, and a Mods page in the launcher for the display
-  ones. Everything starts at the original game's setting. See "Mods"
-  below.
-- Smoother play: the stutter in busy scenes and in-game cinematics is
-  gone, and the game sends its graphics work to the GPU faster.
-- Sharper textures: the game's own smaller texture versions are now
-  used, so distant surfaces shimmer less. Generated mipmaps and
-  anisotropic filtering on the Mods page go further.
-- Picture fixes: Alex's hair no longer turns pink near fire, and no
-  longer vanishes after a kill.
-- Saves: saving to one slot could replace a different save. That is
-  fixed, and save folders written under the wrong name by earlier
-  builds are renamed when the game starts, so those saves are kept.
-- Laptops with two graphics chips now use the faster one.
-- A freeze is fixed: after a while in play, often in a cutscene, the
-  music could stop, then voices, then the picture. The game's threads
-  now wait their turn where the game expects them to.
-
 Mods
 ----
 In the game, choose Options, then Mods: on the title screen's Options it
@@ -80,6 +86,9 @@ settings; the launcher's apply when you press Play.
 Display
 - Resolution: draws the game at 1x to 4x its original size. Applies the
   next time the game starts.
+- Frame rate: 30 (the original) or 60 frames a second in gameplay; the
+  menus already run at 60. 60 is smoother and needs a faster PC, more so
+  at a higher Resolution. Changes straight away, in the pause menu too.
 - Widescreen: a 16:9 picture in gameplay. Movies and menus stay 4:3.
   Applies the next time the game starts.
 - Field of view: how wide the view is, from the original 65 degrees up
@@ -87,13 +96,13 @@ Display
 - Brightness: on top of the game's own Adjust Screen setting.
 - Generated mipmaps: smooths textures that still shimmer.
 - Anisotropic filter: keeps textures sharp at steep angles.
-- Shadow quality: sharper shadows cast by people. Low is the original;
-  Medium draws them in twice the detail, High in four times, which needs
-  a faster graphics card. Changes straight away.
 
 Effects
 - Bloom: the glow around bright lights, from off to twice the original.
 - Fog intensity, fog distance and fog brightness.
+- Shadow quality: sharper shadows cast by people. Low is the original;
+  Medium draws them in twice the detail, High in four times, which needs
+  a faster graphics card. Changes straight away.
 
 Gameplay
 - Fast pickups: eating, drinking and picking up guns and ammo go up to
@@ -144,8 +153,13 @@ Options
 - Saved games folder: where your saves are kept. Choosing a new folder
   does not move saves already made; copy them across yourself. "Open
   folder" shows the current one.
+- Recompiled game folder: where the built game lives, about 3 GB. To
+  free space on a small drive, choose a folder on another one. Breakdown
+  then restarts and either copies the game there (a minute or two; it
+  then offers to remove the old copy) or builds it there again from your
+  disc. A folder that already holds the built game is used as it is.
 
-Known issues in 0.3.1
+Known issues in 0.3.2
 ---------------------
 - In some rooms the background music plays a short repeating fragment
   instead of the music. Turning the BGM slider down in the game's sound
@@ -157,9 +171,12 @@ Where things are kept
 ---------------------
 %LOCALAPPDATA%\BreakdownRecomp\
     settings.ini   the disc image you chose, and your Options
-    work\          the extracted game and the build (delete it to rebuild)
-    logs\          launcher, build and game logs; please include the
-                   newest ones with any bug report
+    work\          the extracted game and the build (delete it to
+                   rebuild), unless you chose another folder for it: a
+                   chosen folder gets a BreakdownRecomp folder inside it
+    logs\          the launcher log, and the newest 10 build and game
+                   logs; please include the newest ones with any bug
+                   report
 
 Saved games, and mods.ini, are in %LOCALAPPDATA%\xboxrecomp\ unless you
 choose another folder in Options (the default is where earlier builds

@@ -56,4 +56,27 @@
 #             problems; bd-1 185 s and bd-2 420 s to hon_under, 0 FATAL/bugcheck/ICALL/unrecognised, 0 lock
 #             warnings, 0 unowned leaves, 15 contended of 1.39M enters (longest 0.17 ms), XA2 48 kHz;
 #             Burnout 60 s clean. HeroGame tests 1-5 played. HeroLab 5b89bce3, f8e4e0d3.
-9cfaf599813c99556f2253985c4300f94bf3d7ce
+# 2026-12-10: f08fa7c (breakdown/frame-rate: Mods row FRAME_RATE, 30 or 60, first in Gameplay). With game
+#             breakdown/frame-rate 35ebed3, clean archives: gate-fr lift 12,811/12,819, 0 failed, 23 fixes 0
+#             problems; new-game route 185 s with mods.ini FRAME_RATE=30 and =60, both to hon_under, 0
+#             FATAL/bugcheck/ICALL, XA2 48 kHz; at 30 the title's request of 2 vblanks is kept, at 60 it is
+#             answered with 1 (57.3 loops/s on the laptop GTX 1050; HeroGame 60.0, HeroLab 9a9e7fdb). One
+#             known puller warning in the 30 run, which still reached the level. Burnout 60 s clean.
+#             HeroLab 9ca9917d.
+# 2026-12-10: 7ab5e63 (breakdown/frame-rate: Frame rate in Display as a choice, Shadow quality in Effects;
+#             d3d8_mods_set_scene_rows + scene-frame fill in present_surface, no black bars). With game
+#             breakdown/frame-rate 2b96619, clean archives: gate-fr2 lift 12,811/12,819, 0 failed, 23 fixes;
+#             FRAME_RATE=30, =60 and =60 with Widescreen, all to hon_under, 0 FATAL/bugcheck/ICALL, XA2
+#             48 kHz (one known puller warning in each 60 run, which still reached the level). Burnout 60 s
+#             clean, frame dump a full picture (no scene rows set). HeroLab 8cc0fa05, 9ca9917d.
+# 2026-12-10: feabf93 (breakdown/frame-rate: movie frames fill the screen too, d3d8_mods_set_video_rect,
+#             YUV texture = video frame). With game breakdown/frame-rate 2915324, clean archives: gate-fr3 lift
+#             12,811/12,819, 0 failed; FRAME_RATE=30, =60, =60 + Widescreen to hon_under, 0 FATAL/bugcheck/ICALL,
+#             XA2 48 kHz (one known puller warning in the widescreen run, which reached the level). Burnout 60 s
+#             clean, frame dump identical to gate-fr2's. HeroLab 8cc0fa05.
+# 2026-12-11: feabf93 = xboxrecomp main (fast-forwarded from 9cfaf59). With game release/0.3.2 c007851
+#             (version 0.3.2), clean archives: gate-032 lift 12,811/12,819, 0 failed, 23 fixes 0 problems,
+#             exe + DLL built; FRAME_RATE=30, =60, =60 + Widescreen to hon_under, 0 FATAL/bugcheck/ICALL, XA2
+#             48 kHz (one known puller warning in the 60 run, which reached the level). Burnout 60 s clean,
+#             frame dump identical to gate-fr3's. HeroLab 9ca9917d.
+feabf938d63f96a36bf4a0288df46e08b68d8757

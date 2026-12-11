@@ -1,6 +1,6 @@
 # Breakdown Recompilation
 
-**Version 0.3.1** — early, incomplete release. Windows only.
+**Version 0.3.2** — early, incomplete release. Windows only.
 
 A launcher that turns **your own copy** of the original Xbox game *Breakdown* (Namco, 2004) into a
 native Windows build, using a fork of [xboxrecomp](https://github.com/Heromachine/xboxrecomp) to
@@ -9,77 +9,56 @@ statically recompile the game's code into C rather than emulating it instruction
 **No game data is included.** The first time you start it, it asks for your Breakdown (USA) disc
 image and builds the game from it, on your computer.
 
-## New in 0.3.1
+## New in 0.3.2
 
-### Play with mouse and keyboard
+### 60 frames a second
 
-Breakdown was made for a controller. 0.3.1 adds full **mouse and keyboard** play, built on the
-game's own controls: **W A S D** to move, the **mouse** to look, the **left button** to punch and
-fire, **Q** to lock on, **Space** to jump. Each key sends the game the same input a controller
-would, so the game's moves work just as they do on a pad: S and the left button is the Kick,
-Space twice with S held is a backflip.
+A new **Frame rate** setting plays the game at **30** frames a second, the original, or **60**.
+The game's own timing follows the frame rate, so everything moves at the right speed, only
+smoother. It is in the Display group on the launcher's Mods page and on the game's own Mods page,
+from the title screen or the pause menu, and it changes straight away, so you can compare in game.
+The menus already ran at 60. 60 needs a faster PC, more so at a higher Resolution.
 
-- On by default. A controller works at the same time, so you can switch whenever you like.
-- Click in the game to take the mouse; it is let go in menus, movies and loads, and when you
-  switch windows.
-- Mouse sensitivity and Invert mouse are on the Mods page.
-- Menus work from the keyboard too: arrow keys to move, Enter or Space to choose, Backspace to
-  go back.
+### No more black bars
 
-Every key is in the [Mouse and keyboard](#mouse-and-keyboard) table below.
+Breakdown draws its picture 448 lines tall inside a 480-line frame. The TVs of the time hid the
+gap at the top and bottom; a PC screen shows it as two black bars. 0.3.2 enlarges gameplay,
+cutscenes and movies by about 7% to fill the frame, keeping their shape, so a sliver (about 3%)
+is trimmed at each side. With Widescreen on it works the same way.
 
-### Every mod, before you start
+### Choose where the game goes, and play without the disc image
 
-The launcher's **Mods** page now has every setting from the game's own Mods page, in Display,
-Effects and Gameplay groups: resolution, widescreen, field of view, shadows, mipmaps, filtering,
-bloom, fog, fast pickups, button layouts, god mode and the mouse (Brightness sits under Options).
-Set everything up before you press Play.
-
-The **title screen's Options** has a **Mods** row too, drawn in the title menu's own style, so you
-no longer have to start a game and pause it to reach the mods.
-
-### Sharper shadows
-
-A new **Shadow quality** setting draws the shadows under Alex and everyone else in more detail:
-
-| Setting | Shadows |
-|---|---|
-| Low | the original: stair-stepped edges |
-| Medium | twice the detail |
-| High | four times the detail, clean edges; needs a faster graphics card |
-
-It changes straight away, so you can compare in game.
+- The first build now asks **where the recompiled game goes** (about 3 GB), on any drive. The
+  default is the usual place in `%LOCALAPPDATA%`.
+- **Options** has a new **Recompiled game folder** setting to move it later. Breakdown restarts and
+  either copies the game there, then offers to remove the old copy, or builds it there again from
+  your disc. A folder that already holds the built game is used as it is.
+- **The disc image is needed only to build.** Once the game is built, it starts even if the image
+  has been moved or deleted.
 
 ### Fixes
 
-- **Full screen** now fills the screen when Resolution is above 1x. Before, it needed F11 after
-  pressing Play.
-- **A crash** in the sound code during play is fixed.
-- **Esc** goes back in Options and on the Mods page, like Backspace.
+- **Choose folder...** for the saved games folder no longer freezes the launcher.
+- **Shadow quality** moved to the Effects group, to make room for Frame rate.
+- Only the newest 10 build logs and 10 game logs are kept.
 
 <details>
-<summary><b>New in 0.3.0</b></summary>
+<summary><b>New in 0.3.1</b></summary>
 
-- **Mods**: a new page in the game's own menus with picture, effect and gameplay options, and a
-  Mods page in the launcher for the display ones. Everything starts at the original game's
-  setting. See [Mods](#mods).
-- **Smoother play**: the stutter in busy scenes and in-game cinematics is gone, and the game sends
-  its graphics work to the GPU faster.
-- **Sharper textures**: the game's own smaller texture versions are now used, so distant surfaces
-  shimmer less. Generated mipmaps and anisotropic filtering on the Mods page go further.
-- **Picture fixes**: Alex's hair no longer turns pink near fire, and no longer vanishes after a kill.
-- **Saves**: saving to one slot could replace a different save. That is fixed, and save folders
-  written under the wrong name by earlier builds are renamed when the game starts, so those saves
-  are kept.
-- **Laptops** with two graphics chips now use the faster one.
-- **A freeze is fixed**: after a while in play, often in a cutscene, the music could stop, then
-  voices, then the picture.
+- **Mouse and keyboard**: full mouse and keyboard play, built on the game's own controls. On by
+  default; a controller works at the same time. See [Mouse and keyboard](#mouse-and-keyboard).
+- **Every mod, before you start**: the launcher's Mods page has every setting from the game's own
+  Mods page, and the title screen's Options has a Mods row too.
+- **Sharper shadows**: Shadow quality draws the shadows under characters in up to four times the
+  detail.
+- **Full screen** fills the screen when Resolution is above 1x, **a crash** in the sound code is
+  fixed, and **Esc** goes back in Options and on the Mods page.
 
 </details>
 
 > ### ⚠️ This is early and incomplete
 >
-> It is playable, but it is not finished. Known issues in 0.3.1:
+> It is playable, but it is not finished. Known issues in 0.3.2:
 >
 > - In some rooms the background music plays a short repeating fragment instead of the music.
 >   Turning the BGM slider down in the game's sound settings silences it.
@@ -91,23 +70,28 @@ It changes straight away, so you can compare in game.
 - Windows 10 or 11, 64-bit
 - A graphics card with Direct3D 11
 - Your own Breakdown (USA) Xbox disc image (`.iso`)
-- About 6 GB of free disk space for the one-time build
+- About 3 GB of free disk space for the recompiled game, on any drive you choose
 - An Xbox-style controller, or a mouse and keyboard
 
 ## Running it
 
-1. Download `Breakdown-Recompilation-v0.3.1-windows-x64.zip` from
+1. Download `Breakdown-Recompilation-v0.3.2-windows-x64.zip` from
    [Releases](../../releases) and extract it. Keep the whole folder together — `Breakdown.exe`
    needs the `tools` folder beside it. The one-time build is faster from a local disk than from a
    network share.
 2. Run `Breakdown.exe`. Windows may warn that it is from an unknown publisher: choose
    **More info**, then **Run anyway**.
-3. First time only: choose your disc image and press **Continue**. The game is built from it; this
-   takes a few minutes and happens once (and once more after updating to a new release).
-4. Press **Play**.
+3. First time only: choose your disc image and press **Continue**.
+4. First time only: choose where the recompiled game goes (about 3 GB; the default is in
+   `%LOCALAPPDATA%`, any other drive works too) and press **Continue**. The game is built there;
+   this takes a few minutes and happens once (and once more after updating to a new release).
+5. Press **Play**.
 
-Updating from 0.3.0 or 0.2.2: extract 0.3.1 anywhere and run it. The game is rebuilt once, and
-your saves, Options and mods carry over.
+Later launches go straight to the menu, even if the disc image has been moved or deleted.
+
+Updating from 0.3.1 or earlier: extract 0.3.2 anywhere and run it. It asks once where the game
+goes (**Continue** keeps the usual place), then rebuilds it once. Your saves, Options and mods
+carry over.
 
 ### Options
 
@@ -117,6 +101,9 @@ your saves, Options and mods carry over.
 - **Full screen** — borderless, with black bars on a widescreen monitor (unless Widescreen is on)
   so the picture keeps its shape. F11 or Alt+Enter switches at any time, in game as well.
 - **Saved games folder** — where saves are kept. Choosing a new folder does not move existing saves.
+- **Recompiled game folder** — where the built game lives, about 3 GB. Choose a folder on another
+  drive to free space; Breakdown restarts and copies the game there (then offers to remove the old
+  copy) or builds it there again from your disc.
 
 Menus work with mouse, keyboard or controller (D-pad/left stick to move, A to choose, B to go back).
 
@@ -129,8 +116,8 @@ change the same settings; the launcher's apply when you press Play.
 
 | Group | Settings |
 |---|---|
-| Display | Resolution (1x to 4x; applies at the next start), Widescreen (16:9 in gameplay, movies and menus stay 4:3; next start), Field of view (65° to 100°), Brightness, Generated mipmaps, Anisotropic filter, Shadow quality (Low is the original; Medium and High draw shadows in two and four times the detail) |
-| Effects | Bloom (off to twice the original), fog intensity, fog distance, fog brightness |
+| Display | Resolution (1x to 4x; applies at the next start), Frame rate (30, the original, or 60; changes straight away), Widescreen (16:9 in gameplay, movies and menus stay 4:3; next start), Field of view (65° to 100°), Brightness, Generated mipmaps, Anisotropic filter |
+| Effects | Bloom (off to twice the original), fog intensity, fog distance, fog brightness, Shadow quality (Low is the original; Medium and High draw shadows in two and four times the detail) |
 | Gameplay | Fast pickups (up to four times faster), six alternative button layouts for gameplay, God mode (meant for testing; a hit that empties the bar in one go still kills), Mouse and keyboard (on by default), Mouse sensitivity, Invert mouse |
 
 Mods are saved in `mods.ini` in your saved games folder.
@@ -164,8 +151,10 @@ turn is about 250 degrees a second; a quicker flick finishes a moment after the 
 ```
 %LOCALAPPDATA%\BreakdownRecomp\
     settings.ini   the disc image you chose, and your Options
-    work\          the extracted game and the build (delete it to rebuild)
-    logs\          launcher, build and game logs -- include the newest with any bug report
+    work\          the extracted game and the build (delete it to rebuild), unless you chose
+                   another folder: a chosen folder gets a BreakdownRecomp folder inside it
+    logs\          the launcher log and the newest 10 build and game logs -- include the
+                   newest with any bug report
 %LOCALAPPDATA%\xboxrecomp\    saved games and mods.ini (unless you choose another folder)
 ```
 

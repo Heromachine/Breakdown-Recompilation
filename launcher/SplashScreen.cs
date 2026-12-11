@@ -15,7 +15,7 @@ public sealed class SplashScreen
     public SplashChoice Choice { get; set; } = SplashChoice.None;
 
     // Kept in step with BreakdownLauncher.csproj <Version>; bump both together.
-    const string AppVersion = "0.3.1";
+    const string AppVersion = "0.3.2";
 
     enum Page { Main, Options, About }
 

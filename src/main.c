@@ -1198,6 +1198,17 @@ static void game_run(void)
     printf("Initializing Xbox kernel replacement...\n");
     xbox_kernel_init();
 
+    /* Breakdown draws its 3D scene into rows 16-464 of its 480-row frame (frame
+     * dumps along the new-game route, 2026-12-10: 16 black rows above and 16
+     * below in every gameplay frame; HeroLab 8cc0fa05). A TV's overscan hid
+     * them; on a monitor they were bars. The presenter fills the screen with
+     * the band on scene frames (d3d8_mods.h); menus keep their whole frame.
+     * XBOXRECOMP_KEEP_BARS=1 shows the original framing. */
+    d3d8_mods_set_scene_rows(16, 464);
+    /* The XMV movies sit one row and one column further in: every movie frame
+     * dumped had rows 17-463 and columns 1-639 lit. Filled the same way. */
+    d3d8_mods_set_video_rect(1, 17, 640, 464);
+
     /* Step 4: Set game directory for file I/O path translation */
     {
         extern void xbox_path_init(const char *game_dir, const char *save_dir);

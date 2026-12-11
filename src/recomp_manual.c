@@ -2117,3 +2117,122 @@ void recomp_icall_fail_log(uint32_t va)
     }
     fflush(stderr);
 }
+
+/* ── Frame rate (Mods: FRAME_RATE, 30 or 60) ──
+ *
+ * Breakdown asks for a frame every N vblanks through 0x00021C50(n), which
+ * clamps n to 1..4 and stores it at 0x434F60. Menus ask for 1 (60 fps), levels
+ * for 2 (30 fps, the original rate). With 1 the main loop no longer waits on
+ * its own vblank counter (0x0018EAAF) but on the title's wait-for-vblank call
+ * (0x0018EBCC), which is how menus already run. The time step 0x434F68 comes
+ * from the measured time since the last frame (sub_000113B0), so the game's
+ * speed does not change with the rate.
+ *
+ * That call is D3DDevice_BlockUntilVerticalBlank, a KeWaitForSingleObject on
+ * a guest KEVENT. Breakdown is built without XBOXRECOMP_GUEST_KEVENTS (turning
+ * it on stalls the opening movie), so the wait fails at once and the loop runs
+ * unpaced, with frames of 3-4 vblanks about twice a second. So where the rate
+ * was overridden, the loop takes the title's own counter wait (loc_0018EAC4)
+ * with a target of 1 instead: the wait that keeps 30 fps steady.
+ *
+ * The Mods row FRAME_RATE at 60 turns any request above 1 into 1 (the old test
+ * switch XBOXRECOMP_FPS60=1 sets its default). It is read live: a change on
+ * the Mods page in the pause menu takes effect on the next frame (see
+ * breakdown_frame_tick), not only when the title next asks. Measured on
+ * HeroGame: 60.0 fps median in levels, 98% of frames at 1 vblank (HeroLab
+ * 9a9e7fdb). XBOXRECOMP_FPS_TRACE=1 logs each request and, every 5 s, the main
+ * loop rate and the range of the time step. Called from anchored inserts: see
+ * apply_spin_fixes.py. */
+static int fps_trace_on(void)
+{
+    static int state;
+    if (!state) {
+        const char *e = getenv("XBOXRECOMP_FPS_TRACE");
+        state = e && *e == '1' ? 1 : 2;
+    }
+    return state == 1;
+}
+
+static int fps60_on(void)
+{
+    return d3d8_mods_get(D3D8_MOD_FRAME_RATE) >= 60;
+}
+
+/* All on the title's main-loop thread. */
+static uint32_t g_fps_asked;            /* what the title last asked for */
+static int g_fps_was_on = -1;           /* the setting that request was answered with */
+static volatile int g_fps_overridden;   /* the title asked for more than 1 and got 1 */
+
+uint32_t breakdown_frame_vblanks(uint32_t asked)
+{
+    int on = fps60_on();
+    uint32_t used = (on && asked > 1) ? 1 : asked;
+    g_fps_overridden = used != asked;
+    if (fps_trace_on() && asked != g_fps_asked) {
+        fprintf(stderr, "[FPS] title asks for %u vblank(s) per frame, using %u\n", asked, used);
+        fflush(stderr);
+    }
+    g_fps_asked = asked;
+    g_fps_was_on = on;
+    return used;
+}
+
+/* At loc_0018EAB8, the branch for 1 vblank per frame: nonzero sends it into
+ * the counter wait at loc_0018EAC4, where eax (1) is the target. */
+int breakdown_frame_wait(void)
+{
+    return g_fps_overridden;
+}
+
+/* The setting changed since the title last asked (the Mods page in the pause
+ * menu): answer that request again, as the title's setter would have. */
+static void frame_rate_follow_setting(void)
+{
+    int on = fps60_on();
+    uint32_t used;
+    if (g_fps_was_on < 0 || on == g_fps_was_on)
+        return;
+    g_fps_was_on = on;
+    if (g_fps_asked <= 1)
+        return;   /* a menu already runs at 60 */
+    used = on ? 1 : g_fps_asked;
+    MEM32(0x434F60) = used;
+    g_fps_overridden = used != g_fps_asked;
+    fprintf(stderr, "[FPS] Mods: frame rate %d, now %u vblank(s) per frame\n", on ? 60 : 30, used);
+    fflush(stderr);
+}
+
+void breakdown_frame_tick(void)
+{
+    static DWORD start_ms;
+    static unsigned loops;
+    static float step_min, step_max;
+    static unsigned hist[5];   /* frames by vblanks of time step: 1, 2, 3, 4, more */
+    DWORD now;
+    float step;
+    int v;
+    frame_rate_follow_setting();
+    if (!fps_trace_on())
+        return;
+    now = GetTickCount();
+    step = MEMF(0x434F68);
+    if (!loops) {
+        step_min = step_max = step;
+        if (!start_ms)
+            start_ms = now;
+    }
+    if (step < step_min) step_min = step;
+    if (step > step_max) step_max = step;
+    v = (int)(step * 60.0f + 0.5f);
+    hist[v <= 1 ? 0 : v >= 5 ? 4 : v - 1]++;
+    loops++;
+    if (now - start_ms >= 5000) {
+        fprintf(stderr, "[FPS] loop %.1f/s, vblanks/frame %u, step %.4f..%.4f s, frames by step 1/2/3/4/5+ vblanks: %u/%u/%u/%u/%u\n",
+                loops * 1000.0 / (double)(now - start_ms), MEM32(0x434F60), step_min, step_max,
+                hist[0], hist[1], hist[2], hist[3], hist[4]);
+        fflush(stderr);
+        memset(hist, 0, sizeof hist);
+        loops = 0;
+        start_ms = now;
+    }
+}
